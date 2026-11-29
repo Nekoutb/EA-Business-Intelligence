@@ -365,7 +365,17 @@
          master filter. We keep only the "last refresh" indicator,
          the Refresh trigger, and the tenant company badge. --}}
     <div class="topbar__c">
-        <span class="topbar__meta">Updated <b>{{ now()->format('H:i') }}</b> · {{ ea_last_sync_label() }}</span>
+        @php
+            $dashStaleTs = \App\Support\DataFreshness::staleSince();
+            $dashDataTs  = function_exists('ea_data_timestamp') ? ea_data_timestamp() : null;
+        @endphp
+        @if ($dashStaleTs)
+          <span class="topbar__meta" style="color:#9a5b00;" title="New entries reached BMS after these figures were calculated. They are being recalculated in the background; reload the page in a couple of minutes.">New entries synced at <b>{{ \Carbon\Carbon::createFromTimestamp($dashStaleTs)->timezone('Africa/Douala')->format('H:i') }}</b> · {{ \App\Support\DataFreshness::queued() ? 'figures updating, reload in about 2 min' : 'figures update on the next refresh cycle' }}</span>
+        @elseif ($dashDataTs)
+          <span class="topbar__meta">Data as of <b>{{ \Carbon\Carbon::createFromTimestamp($dashDataTs)->timezone('Africa/Douala')->format('H:i') }}</b> · auto-refreshed</span>
+        @else
+          <span class="topbar__meta">Updated <b>{{ now()->format('H:i') }}</b> · {{ ea_last_sync_label() }}</span>
+        @endif
         <form method="POST" action="{{ tenant_url('/sync') }}" style="margin:0;">
             @csrf
             <button type="submit" class="refresh-btn" title="Force refresh">
