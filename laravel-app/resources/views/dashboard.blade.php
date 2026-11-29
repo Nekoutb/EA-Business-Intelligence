@@ -702,8 +702,13 @@
     @if ($kpiOn('cash_collected'))
     <div class="strip__c">
         <div class="strip__l">Cash Collected</div>
+        @if ($recH === null)
+        <div class="strip__v">—</div>
+        <div class="strip__m">not tracked</div>
+        @else
         <div class="strip__v {{ $cashPct !== null && $cashPct >= 80 ? 'is-pos' : '' }}">{{ $shortNum($cash) }}<span class="u">{{ $shortUnit($cash, $ccy) }}</span></div>
         <div class="strip__m">{{ $cashPct !== null ? number_format($cashPct, 1) . '% of billed' : '—' }}</div>
+        @endif
     </div>
     @endif {{-- /cash_collected strip --}}
     @if ($kpiOn('ar_outstanding'))

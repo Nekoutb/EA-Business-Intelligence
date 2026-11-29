@@ -1117,22 +1117,32 @@ final class OperationsService
             // Direction lives on cargo, not equipment. Aggregate at cargo
             // level and weight by equipment_count so the breakdown reflects
             // container volume rather than BL count.
-            $rows = $this->odoo->callModel(self::MODEL_CARGO, 'read_group', [
-                'domain'  => $this->stdDomain($cyFrom, $cyTo),
-                'fields'  => ['equipment_count:sum'],
-                'groupby' => ['direction'],
-                'lazy'    => false,
-            ]);
-
             $imp = 0;
             $exp = 0;
             $other = 0;
-            foreach ($rows as $r) {
-                $key = (string) ($r['direction'] ?? '');
-                $cnt = (int) ($r['equipment_count'] ?? 0);
-                if ($key === 'in')        $imp += $cnt;
-                elseif ($key === 'out')   $exp += $cnt;
-                else                      $other += $cnt;
+            try {
+                $rows = $this->odoo->callModel(self::MODEL_CARGO, 'read_group', [
+                    'domain'  => $this->stdDomain($cyFrom, $cyTo),
+                    'fields'  => ['equipment_count:sum'],
+                    'groupby' => ['direction'],
+                    'lazy'    => false,
+                ]);
+                foreach ($rows as $r) {
+                    $key = (string) ($r['direction'] ?? '');
+                    $cnt = (int) ($r['equipment_count'] ?? 0);
+                    if ($key === 'in')        $imp += $cnt;
+                    elseif ($key === 'out')   $exp += $cnt;
+                    else                      $other += $cnt;
+                }
+            } catch (\Throwable $e) {
+                // Some aw_cargo builds keep equipment_count unstored (tsa),
+                // so Odoo refuses to sum it. Count the containers themselves
+                // by their cargo's direction instead — same figure.
+                $base  = $this->stdDomain($cyFrom, $cyTo);
+                $all   = $this->odoo->searchCount(self::MODEL_EQUIPMENT, $base);
+                $imp   = $this->odoo->searchCount(self::MODEL_EQUIPMENT, array_merge($base, [['cargo_id.direction', '=', 'in']]));
+                $exp   = $this->odoo->searchCount(self::MODEL_EQUIPMENT, array_merge($base, [['cargo_id.direction', '=', 'out']]));
+                $other = max(0, $all - $imp - $exp);
             }
             $total = $imp + $exp + $other;
             $impPct = $total > 0 ? round(100.0 * $imp / $total) : 0;

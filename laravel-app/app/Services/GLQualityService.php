@@ -446,9 +446,20 @@ class GLQualityService
                         ['company_id', '=', $this->getCompanyId()],
                         ['state',      '=', 'open'],
                     ],
-                    ['original_value', 'book_value', 'value_residual'],
+                    // The legacy model (om_account_asset on Odoo 15 Community)
+                    // names gross 'value'; asking it for original_value made
+                    // the read fail and the check report "no Assets module".
+                    $model === 'account.asset'
+                        ? ['original_value', 'book_value', 'value_residual']
+                        : ['value', 'value_residual', 'salvage_value'],
                     ['limit' => 10000]
                 );
+                if ($model === 'account.asset.asset') {
+                    $assets = array_map(fn ($a) => [
+                        'original_value' => (float) ($a['value'] ?? 0),
+                        'book_value'     => (float) ($a['value_residual'] ?? 0) + (float) ($a['salvage_value'] ?? 0),
+                    ], $assets);
+                }
                 $modelUsed = $model;
                 break;
             } catch (\Throwable $e) {

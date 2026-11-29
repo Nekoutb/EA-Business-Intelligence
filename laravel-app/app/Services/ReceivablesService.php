@@ -314,6 +314,14 @@ final class ReceivablesService
             $salesPrefix = (string) (function_exists('config') ? config('bi.dso_sales_prefix', '70') : '70');
 
             $arBalance     = $glSvc->balanceByPrefix($arPrefix, null, $today);
+            // Customer advances (419, credit) are not receivables: netting
+            // them in drove DSO negative where clients prepay (tsa: 411
+            // +29.3M, 419 −39.5M → −1 day). Same rule as the rest of BMS:
+            // receivables = class 41 except 419.
+            if ($arBalance !== null && $arPrefix === '41') {
+                $adv = $glSvc->balanceByPrefix('419', null, $today);
+                if ($adv !== null) $arBalance -= $adv;
+            }
             $salesBalance  = $glSvc->creditByPrefix ($salesPrefix, $windowFrom, $today);
 
             if ($arBalance !== null && $salesBalance !== null && $salesBalance > 0) {

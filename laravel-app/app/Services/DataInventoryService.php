@@ -388,7 +388,10 @@ final class DataInventoryService
         try {
             $assets = $this->odoo->searchCount('account.asset', [['state', '!=', 'draft']]);
         } catch (\Throwable $e) {
-            // account.asset module not installed
+            // account.asset absent: try the Odoo 12-style model
+            // (om_account_asset on Odoo 15 Community).
+            try { $assets = $this->odoo->searchCount('account.asset.asset', [['state', '!=', 'draft']]); }
+            catch (\Throwable $e2) { /* no asset module */ }
         }
         $gl2 = $this->safeCount('account.move.line', [
             ['parent_state', '=', 'posted'],

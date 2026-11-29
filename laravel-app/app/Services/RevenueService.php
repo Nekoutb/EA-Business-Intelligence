@@ -34,9 +34,13 @@ final class RevenueService
         $this->odoo = $odoo;
         $this->source = strtolower($source);
 
-        $this->budgetMonthlyRevenue   = (float) config_env('BUDGET_MONTHLY_REVENUE', '8187000');
-        $this->budgetMonthlyOutfits   = (float) config_env('BUDGET_MONTHLY_OUTFITS', '125');
-        $this->budgetMonthlyCogs      = (float) config_env('BUDGET_MONTHLY_COGS', '2134289');
+        // No budget entered = no budget shown. The sample figures are kept
+        // for demo tenants only: on a real tenant they surfaced as a budget
+        // the client never set (tsa, elimelec, 29/11/2026).
+        $demo = (bool) (tenant()?->is_demo ?? false);
+        $this->budgetMonthlyRevenue   = (float) config_env('BUDGET_MONTHLY_REVENUE', $demo ? '8187000' : '0');
+        $this->budgetMonthlyOutfits   = (float) config_env('BUDGET_MONTHLY_OUTFITS', $demo ? '125' : '0');
+        $this->budgetMonthlyCogs      = (float) config_env('BUDGET_MONTHLY_COGS', $demo ? '2134289' : '0');
         $this->budgetMonthlyDiscounts = (float) config_env('BUDGET_MONTHLY_DISCOUNTS', '0');
         $this->budgetMonthlyCustomers = (float) config_env('BUDGET_MONTHLY_CUSTOMERS', '0');
     }
@@ -387,8 +391,7 @@ final class RevenueService
                 ? [[$lineParentField, 'in', $orderIds]]
                 : $lineScope;
             if ($lineModel === 'account.move.line') {
-                $lineDomain[] = ['display_type', 'not in',
-                    ['line_section', 'line_note', 'payment_term', 'tax', 'cogs', 'rounding']];
+                $lineDomain = array_merge($lineDomain, $this->invoiceLineDomain());
             } elseif ($lineModel === 'sale.order.line') {
                 $lineDomain[] = ['display_type', 'not in', ['line_section', 'line_note']];
             }
@@ -649,8 +652,7 @@ final class RevenueService
             $parent     = 'move_id';
             $amountField = 'price_subtotal';
             $qtyField    = 'quantity';
-            $extraDomain = [['display_type', 'not in',
-                ['line_section', 'line_note', 'payment_term', 'tax', 'cogs', 'rounding']]];
+            $extraDomain = $this->invoiceLineDomain();
         } elseif ($this->source === 'sale') {
             $lineModel  = 'sale.order.line';
             $parent     = 'order_id';
@@ -825,8 +827,7 @@ final class RevenueService
             $parent      = 'move_id';
             $amountField = 'price_subtotal';
             $qtyField    = 'quantity';
-            $extraDomain = [['display_type', 'not in',
-                ['line_section', 'line_note', 'payment_term', 'tax', 'cogs', 'rounding']]];
+            $extraDomain = $this->invoiceLineDomain();
         } elseif ($this->source === 'sale') {
             $lineModel   = 'sale.order.line';
             $parent      = 'order_id';
@@ -905,9 +906,14 @@ final class RevenueService
         usort($results, fn($a, $b) => $b['margin'] <=> $a['margin']);
         $mostProfitable = array_slice($results, 0, $limit);
 
-        // Sort by margin ascending for least profitable
-        usort($results, fn($a, $b) => $a['margin'] <=> $b['margin']);
-        $leastProfitable = array_slice($results, 0, $limit);
+        // Sort by margin ascending for least profitable. Products with neither
+        // revenue nor cost (zero-price companion lines, e.g. tsa's
+        // 'Conteneur 40" Import.') carry no margin to rank and used to crowd
+        // out the real low-margin products.
+        $ranked = array_values(array_filter($results,
+            fn ($r) => abs((float) $r['revenue']) > 0.005 || abs((float) $r['cost']) > 0.005));
+        usort($ranked, fn($a, $b) => $a['margin'] <=> $b['margin']);
+        $leastProfitable = array_slice($ranked, 0, $limit);
 
         return [
             'most_profitable'  => $mostProfitable,
@@ -936,8 +942,7 @@ final class RevenueService
             $lineModel   = 'account.move.line';
             $parent      = 'move_id';
             $qtyField    = 'quantity';
-            $extraDomain = [['display_type', 'not in',
-                ['line_section', 'line_note', 'payment_term', 'tax', 'cogs', 'rounding']]];
+            $extraDomain = $this->invoiceLineDomain();
         } elseif ($this->source === 'sale') {
             $lineModel   = 'sale.order.line';
             $parent      = 'order_id';
@@ -1172,6 +1177,35 @@ final class RevenueService
             'totals'       => $totals,
             'working_days' => $totalWorkingDays,
         ];
+    }
+
+    /**
+     * Domain that keeps only the visible invoice lines of account.move.line.
+     * Odoo 17+ tags tax / receivable lines with display_type; Odoo 15–16
+     * leave display_type empty on them and flag them with
+     * exclude_from_invoice_tab instead, so without that flag every tax and
+     * receivable line counted as a unit sold (tsa: 121 730 vs 63 205).
+     */
+    private ?bool $hasInvoiceTabFlag = null;
+
+    private function invoiceLineDomain(): array
+    {
+        $domain = [['display_type', 'not in',
+            ['line_section', 'line_note', 'payment_term', 'tax', 'cogs', 'rounding']]];
+        if ($this->hasInvoiceTabFlag === null) {
+            try {
+                $f = (array) $this->odoo->callModel('account.move.line', 'fields_get', [
+                    'allfields' => ['exclude_from_invoice_tab'], 'attributes' => ['type'],
+                ]);
+                $this->hasInvoiceTabFlag = array_key_exists('exclude_from_invoice_tab', $f);
+            } catch (\Throwable $e) {
+                $this->hasInvoiceTabFlag = false;
+            }
+        }
+        if ($this->hasInvoiceTabFlag) {
+            $domain[] = ['exclude_from_invoice_tab', '=', false];
+        }
+        return $domain;
     }
 
     private function detectCurrency(): string

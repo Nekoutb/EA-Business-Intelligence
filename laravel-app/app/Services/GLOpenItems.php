@@ -28,9 +28,14 @@ final class GLOpenItems
     public function fetch(string $side): array
     {
         $receivable = $side === 'receivable';
+        // Odoo 16+ types accounts with account_type; Odoo 15 and earlier
+        // with internal_type (an unknown field makes Odoo reject the search).
+        $acctFields = array_keys((array) $this->odoo->callModel('account.account', 'fields_get', ['attributes' => ['type']]));
+        $typeClause = in_array('account_type', $acctFields, true)
+            ? ['account_type', '=', $receivable ? 'asset_receivable' : 'liability_payable']
+            : ['internal_type', '=', $receivable ? 'receivable' : 'payable'];
         $accounts = $this->odoo->searchRead('account.account', [
-            '|', ['account_type', '=', $receivable ? 'asset_receivable' : 'liability_payable'],
-                 ['code', '=like', $receivable ? '411%' : '401%'],
+            '|', $typeClause, ['code', '=like', $receivable ? '411%' : '401%'],
         ], ['id', 'reconcile'], []);
         if (!$accounts) return [];
         $reconcilable = [];

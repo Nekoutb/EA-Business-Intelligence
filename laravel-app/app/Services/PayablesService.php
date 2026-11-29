@@ -63,8 +63,11 @@ final class PayablesService
             $offset += $limit;
         } while (count($batch) === $limit);
 
-        // Ledger-based tenants: rebuild open items from the payable accounts.
-        if ($records === [] && strtolower((string) config_env('REVENUE_SOURCE', 'invoice')) === 'gl') {
+        // No open vendor bills: rebuild open items from the payable accounts.
+        // Covers ledger-based tenants and those who post supplier debts as
+        // journal entries instead of bills (tsa: 401100 carries 347M through
+        // 'Opérations diverses', with no posted bill).
+        if ($records === []) {
             try { $records = (new GLOpenItems($this->odoo))->fetch('payable'); }
             catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('GL open payables failed', ['error' => $e->getMessage()]); }
         }
