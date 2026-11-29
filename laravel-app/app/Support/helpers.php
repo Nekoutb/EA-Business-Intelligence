@@ -151,6 +151,19 @@ if (!function_exists('ea_resolve_period')) {
                     $to    = new \DateTimeImmutable(sprintf('%04d-12-31 23:59:59', $y));
                     $label = 'Year ' . $y;
                 }
+                // A month picked alongside YTD closes the window at that
+                // month's end (YTD September = Jan–Sep). It used to be
+                // ignored, so YTD Sep and YTD Oct both ran to today (tsa,
+                // 30/11/2026). The filter always carries a month (current one
+                // by default), which keeps the default window unchanged.
+                if (!empty($period['month'])) {
+                    $m     = max(1, min(12, (int) $period['month']));
+                    $mEnd  = (new \DateTimeImmutable(sprintf('%04d-%02d-01 23:59:59', $y, $m)))->modify('last day of this month');
+                    if ($mEnd < $to) {
+                        $to    = $mEnd;
+                        $label = 'Year-to-date to end ' . $mEnd->format('M Y');
+                    }
+                }
                 return [$from, $to, $label, 'ytd'];
         }
     }
