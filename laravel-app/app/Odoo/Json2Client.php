@@ -151,6 +151,9 @@ final class Json2Client implements OdooClient
             CURLOPT_POSTFIELDS     => $payload,
             CURLOPT_TIMEOUT        => 90,
             CURLOPT_CONNECTTIMEOUT => 30,
+            // Classic key exchange only: OpenSSL 3.5's default post-quantum hello is larger than one
+            // packet and some client firewalls drop it, so HTTPS stalls (erptest.t-a-cam.com, 29/11/2026).
+            CURLOPT_SSL_EC_CURVES  => 'X25519:prime256v1:secp384r1',
         ];
         $ca = self::resolveCaBundle();
         if ($ca !== '') {
