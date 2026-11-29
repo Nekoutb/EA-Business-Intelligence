@@ -676,8 +676,17 @@
                       // the block extractor mis-pair with the real closer
                       // below. Keep this note as a plain PHP comment.
                       $eaDataTs = function_exists('ea_data_timestamp') ? ea_data_timestamp() : null;
+                      // Data changed after these figures were computed: the
+                      // page still shows them, says so, and is listed for the
+                      // refresh worker (App\Support\DataFreshness).
+                      $eaStaleTs = \App\Support\DataFreshness::staleSince();
+                      $eaStaleQueued = \App\Support\DataFreshness::queued();
                   @endphp
-                  @if ($eaDataTs)
+                  @if ($eaStaleTs)
+                      <span class="ea-topbar__meta" style="color:#9a5b00;" title="New entries reached BMS after these figures were calculated. They are being recalculated in the background; reload the page in a couple of minutes.">
+                          New entries synced at <b>{{ \Carbon\Carbon::createFromTimestamp($eaStaleTs)->timezone('Africa/Douala')->format('H:i') }}</b> · {{ $eaStaleQueued ? 'figures updating, reload in about 2 min' : 'figures update on the next refresh cycle' }}
+                      </span>
+                  @elseif ($eaDataTs)
                       {{-- Honest freshness: when this page's figures were last recomputed
                            from Odoo by the background worker (oldest dataset on the page). --}}
                       <span class="ea-topbar__meta" title="When this page's figures were last recomputed from Odoo. A background worker refreshes every page continuously, cycling as fast as the data allows.">

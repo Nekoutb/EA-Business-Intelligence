@@ -35,6 +35,24 @@ final class WarehouseSyncService
      */
     private float $deadline = 0.0;
 
+    /**
+     * True once a pull has walked its whole window AND found records newer
+     * than the previous window — i.e. Odoo really changed. The row count
+     * cannot tell: the inclusive window re-reads its boundary on every run.
+     * Read by bms:warehouse-sync to tell cached pages their data moved.
+     */
+    private bool $changed = false;
+
+    public function dataChanged(): bool
+    {
+        return $this->changed;
+    }
+
+    public function markChanged(): void
+    {
+        $this->changed = true;
+    }
+
     /** Rows per database upsert batch. */
     private const CHUNK = 500;
 
@@ -480,6 +498,10 @@ final class WarehouseSyncService
 
             // Out of time — stop cleanly; last_id marks the resume point.
             if ($this->deadline > 0 && microtime(true) >= $this->deadline) break;
+        }
+
+        if ($drained && $rows > 0 && ($windowFrom === null || ($maxSeen !== null && $maxSeen > $windowFrom))) {
+            $this->changed = true;
         }
 
         if ($drained) {

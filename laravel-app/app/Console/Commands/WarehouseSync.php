@@ -122,6 +122,15 @@ class WarehouseSync extends Command
                                 $y, number_format($r['checked']), number_format($r['fixed']),
                                 number_format($r['removed']),
                                 $r['complete'] ? 'complete' : 'incomplete (no deletions)'));
+                            if (($r['fixed'] ?? 0) > 0 || ($r['removed'] ?? 0) > 0) $svc->markChanged();
+                        }
+
+                        // Tell cached pages their data moved: anything computed
+                        // before now is served with a banner and re-listed for
+                        // bms:refresh-stale (see App\Support\DataFreshness).
+                        if ($svc->dataChanged()) {
+                            \App\Support\DataFreshness::markChanged((int) $tenant->id);
+                            $this->line('   data changed — cached pages flagged for refresh');
                         }
                         foreach ($res as $r) if ($r['error']) $failed++;
                     }

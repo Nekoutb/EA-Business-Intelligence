@@ -248,6 +248,10 @@ if (!function_exists('ea_cached')) {
             $hit = $cache->get($full);
             if (is_array($hit) && array_key_exists('__v', $hit) && array_key_exists('__at', $hit)) {
                 \App\Support\CacheFreshness::note($key, (int) $hit['__at']);
+                // Computed before the tenant's data last changed? Still serve
+                // it (no inline recompute), but flag the page and list it for
+                // bms:refresh-stale.
+                \App\Support\DataFreshness::check((int) $hit['__at']);
                 return $hit['__v'];
             }
             if ($hit !== null) {

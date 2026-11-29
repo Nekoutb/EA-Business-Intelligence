@@ -141,7 +141,7 @@ class WarmPages extends Command
      *
      * @return array{0: bool, 1: float, 2: ?string} [ok, milliseconds, note]
      */
-    private function warmPage(Tenant $tenant, ?User $user, array $page): array
+    public static function warmPage(Tenant $tenant, ?User $user, array $page): array
     {
         $t0 = microtime(true);
         CacheFreshness::reset();

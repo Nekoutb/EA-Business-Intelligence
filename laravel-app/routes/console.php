@@ -116,3 +116,12 @@ Schedule::command('bms:warm')
     ->everyThreeMinutes()
     ->withoutOverlapping(30)
     ->runInBackground();
+
+// Pages viewed after their tenant's data changed (any period the user
+// picked) — listed by App\Support\DataFreshness, recomputed here within a
+// couple of minutes instead of waiting for the next full sweep.
+Schedule::command('bms:refresh-stale --seconds=240')
+    ->everyMinute()
+    ->withoutOverlapping(30)
+    ->runInBackground()
+    ->appendOutputTo(storage_path('logs/refresh-stale.log'));
