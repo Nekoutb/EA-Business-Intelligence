@@ -63,20 +63,23 @@ final class ProfitabilityService
      * @param ?array     $assumptions  Forecast assumptions (threaded to the monthly trend).
      * @param ?\DateTimeImmutable $today
      */
-    public function analyze(int $year, ?array $assumptions = null, ?\DateTimeImmutable $today = null): array
+    public function analyze(int $year, ?array $assumptions = null, ?\DateTimeImmutable $today = null, ?array $period = null): array
     {
         $today = $today ?? new \DateTimeImmutable('today');
         $notes = [];
 
-        // Actual reporting window: YTD for the current year, full year for past.
-        [$from, $to, $periodLabel] = ea_resolve_period($today, ['type' => 'ytd', 'year' => $year]);
+        // Reporting window from the period filter (YTD to the selected
+        // month's end, MTD or a single month). Without a filter: YTD for the
+        // current year, full year for past ones.
+        $period = $period ?? ['type' => 'ytd', 'year' => $year];
+        [$from, $to, $periodLabel] = ea_resolve_period($today, $period);
         $pyFrom = $from->modify('-1 year');
         $pyTo   = $to->modify('-1 year');
 
         // ── 1. P&L totals + YoY growth (current vs prior-year same window) ──
         $pl = ['current' => [], 'previous' => [], 'delta' => [], 'currency' => 'XAF'];
         try {
-            $pl = (new ProfitLossService($this->odoo))->analyze($today, ['type' => 'ytd', 'year' => $year]);
+            $pl = (new ProfitLossService($this->odoo))->analyze($today, $period);
         } catch (\Throwable $e) {
             $notes[] = 'P&L figures unavailable.';
         }

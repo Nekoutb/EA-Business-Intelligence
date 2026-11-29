@@ -22,22 +22,28 @@ class ReceivablesController extends Controller
         $asOf  = $year < (int) $today->format('Y')
             ? new \DateTimeImmutable(sprintf('%04d-12-31', $year))
             : $today;
+        // The month picked with YTD sets the date (YTD September → AR at
+        // 30/09). The default (current month) keeps today.
+        $selMonth = (int) $request->query('month', (int) $today->format('m'));
+        $monthEnd = ea_resolve_period($today, ['type' => 'ytd', 'year' => $year, 'month' => $selMonth])[1];
+        if ($monthEnd < $asOf) $asOf = $monthEnd;
+        $pastAsOf = $asOf->format('Y-m-d') < $today->format('Y-m-d');
 
         $period = ['type' => 'ytd', 'year' => $year, 'month' => (int) $today->format('m')];
-        $periodLabel = 'YTD ' . $year;
+        $periodLabel = $pastAsOf ? 'As at ' . $asOf->format('d/m/Y') : 'YTD ' . $year;
 
-        $cacheKey = 'ar_' . md5(json_encode(['y' => $year]));
+        $cacheKey = 'ar_' . md5(json_encode(['y' => $year])) . ($pastAsOf ? '_' . $asOf->format('Ymd') : '');
         $data = null; $error = null;
         try {
-            $data = ea_cached($cacheKey, function () use ($asOf, $year) {
+            $data = ea_cached($cacheKey, function () use ($asOf, $year, $pastAsOf) {
                 $c = OdooFactory::fromConfig();
                 $s = (string) config_env('REVENUE_SOURCE', 'invoice');
-                $r = (new RevenueService($c, $s))->analyze(null, ['type' => 'ytd', 'year' => $year]);
+                $r = (new RevenueService($c, $s))->analyze(null, ['type' => 'ytd', 'year' => $year, 'month' => (int) $asOf->format('n')]);
                 return (new ReceivablesService($c))->analyze(
                     (float) ($r['current']['total'] ?? 0),
                     (int)   ($r['period']['days']  ?? 1),
                     (string)($r['currency']         ?? 'USD'),
-                    $asOf,
+                    $pastAsOf ? $asOf->setTime(0, 0, 0) : null,
                 );
             });
         } catch (\Throwable $e) { $error = $e->getMessage(); }

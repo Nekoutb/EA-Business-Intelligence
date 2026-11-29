@@ -1556,7 +1556,7 @@ Route::prefix('t/{tenant}')
             // Apply onboarding redirect middleware to all other routes.
             // 'remember.period' rides along here so the master sidebar
             // filter persists across every tenant page in the group.
-            Route::middleware(['redirect.if.not.onboarded', 'remember.period'])->group(function () {
+            Route::middleware(['redirect.if.not.onboarded', 'remember.period', 'defer.slow'])->group(function () {
                 Route::get('/',                  [DashboardController::class, 'index'])->middleware('module:dashboard');
                 Route::post('/sync',             [DashboardController::class, 'sync']);
 

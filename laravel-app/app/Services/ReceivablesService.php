@@ -137,6 +137,14 @@ final class ReceivablesService
             catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('GL open receivables failed', ['error' => $e->getMessage()]); }
         }
 
+        // Past date picked in the period filter (YTD September → 30/09):
+        // open invoices only know today's balance, so rebuild the position
+        // at that date from the ledger instead.
+        if ($today < new \DateTimeImmutable('today')) {
+            try { $records = (new GLOpenItems($this->odoo))->fetchAsOf('receivable', $today); }
+            catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('AR as-of failed', ['error' => $e->getMessage()]); }
+        }
+
         $totalAr   = 0.0;
         $overdueAr = 0.0;
         $weightedAgeNum = 0.0;   // sum(age_days * residual)

@@ -77,8 +77,11 @@ class DashboardController extends Controller
                     $totalRevenue = (float) ($data['current']['total'] ?? 0);
                     $periodDays   = max(1, (int) ($data['period']['days'] ?? 1));
                     $currency     = (string) ($data['currency'] ?? 'USD');
-                    $receivables  = ea_cached("ar_{$cacheTag}", function () use ($client, $totalRevenue, $periodDays, $currency) {
-                        return (new ReceivablesService($client))->analyze($totalRevenue, $periodDays, $currency);
+                    // A past period end (YTD September) shows AR as at that
+                    // date, matching the Receivables page.
+                    $arAsOf = $to->format('Y-m-d') < date('Y-m-d') ? $to->setTime(0, 0, 0) : null;
+                    $receivables  = ea_cached("ar_{$cacheTag}" . ($arAsOf ? '_asof' : ''), function () use ($client, $totalRevenue, $periodDays, $currency, $arAsOf) {
+                        return (new ReceivablesService($client))->analyze($totalRevenue, $periodDays, $currency, $arAsOf);
                     });
                 } catch (\Throwable $e) {
                     $receivables = null;

@@ -1,6 +1,6 @@
 @extends('layouts.app')
-@section('title', 'Product Revenue TSD')
-@section('page-title', 'Product Revenue TSD · Transatlantic Douala')
+@section('title', 'Product Revenue')
+@section('page-title', 'Product Revenue')
 
 {{-- Freeze the YoY master-filter button — variance-vs-prior-year is a
      P&L concept that doesn't have a natural rendering for a per-product

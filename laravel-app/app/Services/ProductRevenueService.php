@@ -341,7 +341,9 @@ final class ProductRevenueService
 
             case 'ytd':
             default:
-                return [1, $todayMonth];
+                // YTD runs to the month picked in the filter (YTD September
+                // = Jan–Sep), never past today's month in the current year.
+                return [1, $year === $yearOfToday ? min($monthFilter, $todayMonth) : $monthFilter];
         }
     }
 

@@ -72,6 +72,13 @@ final class PayablesService
             catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('GL open payables failed', ['error' => $e->getMessage()]); }
         }
 
+        // Past date picked in the period filter: rebuild the position at that
+        // date from the ledger (open bills only know today's balance).
+        if ($today < new \DateTimeImmutable('today')) {
+            try { $records = (new GLOpenItems($this->odoo))->fetchAsOf('payable', $today); }
+            catch (\Throwable $e) { \Illuminate\Support\Facades\Log::warning('AP as-of failed', ['error' => $e->getMessage()]); }
+        }
+
         $totalAp   = 0.0;
         $overdueAp = 0.0;
         $weightedAgeNum = 0.0;

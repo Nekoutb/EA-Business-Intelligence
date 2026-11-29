@@ -170,8 +170,10 @@ class WarmPages extends Command
             // collision shipped a half-written compiled layout that 500'd
             // every authenticated page (30 Jul). Data-only warming.
             $note = $response instanceof \Illuminate\Http\RedirectResponse ? 'redirected' : null;
+            $ms = (microtime(true) - $t0) * 1000;
+            \App\Support\DataFreshness::recordCost((int) $tenant->id, (string) ($page['label'] ?? '?'), $ms);
 
-            return [true, (microtime(true) - $t0) * 1000, $note];
+            return [true, $ms, $note];
         } catch (\Throwable $e) {
             return [false, (microtime(true) - $t0) * 1000, mb_substr($e->getMessage(), 0, 120)];
         } finally {

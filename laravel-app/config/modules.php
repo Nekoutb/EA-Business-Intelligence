@@ -167,7 +167,7 @@ return [
             // models (aw_cargo.equipment, aw_vehicule.vehicule, aw_bois.bois).
             'key'     => 'product_revenue_tsd',
             'service' => 'business_intelligence',
-            'label'   => 'Product Revenue TSD',
+            'label'   => 'Product Revenue',
             'url'     => '/product-revenue-tsd',
             'active'  => 'product_revenue_tsd',
             'icon'    => 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',

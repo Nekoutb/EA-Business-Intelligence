@@ -83,6 +83,18 @@ final class DataFreshness
      */
     private static function enqueueCurrentRequest(int $tenantId): bool
     {
+        $page = self::currentPage();
+        return $page !== null && self::enqueue($tenantId, $page[0], $page[1]);
+    }
+
+    /**
+     * The warm.php page (label) and filter the current web request shows,
+     * or null when it is not a warmed report page.
+     *
+     * @return array{0:string,1:array}|null
+     */
+    public static function currentPage(): ?array
+    {
         try {
             $req = request();
             if (!$req->isMethod('GET') || !($route = $req->route())) return false;
@@ -108,16 +120,52 @@ final class DataFreshness
                     if (($p['label'] ?? '') === $seg) { $label = $seg; break; }
                 }
             }
-            if ($label === null) return false;
+            if ($label === null) return null;
 
             $query = array_filter(
                 $req->only(['period', 'year', 'month', 'view', 'from', 'to', 'g']),
                 fn ($v) => $v !== null && $v !== '' && !is_array($v)
             );
-            return self::enqueue($tenantId, $label, $query);
+            return [$label, $query];
         } catch (\Throwable $e) {
-            return false;
+            return null;
         }
+    }
+
+    // ── Never compute a slow page inside a web request ────────────────────
+
+    /** A page whose last background compute took longer is deferred on a cache miss. */
+    private const SLOW_MS = 40000;
+    private static ?array $deferred = null;
+
+    /** Remember how long a page took to compute (written by the warm / refresh workers). */
+    public static function recordCost(int $tenantId, string $label, float $ms): void
+    {
+        try { Cache::put("bms:pagecost:t{$tenantId}:{$label}", (int) $ms, 86400 * 14); } catch (\Throwable $e) {}
+    }
+
+    /**
+     * Called by ea_cached() on a cache MISS in a web request. When the page
+     * is known to be slow (or a previous miss on it was already deferred),
+     * list it for bms:refresh-stale and return true: the caller then throws
+     * instead of computing, and DeferSlowPages answers "preparing".
+     */
+    public static function shouldDefer(): bool
+    {
+        if (self::$deferred !== null) return true;
+        $tid = optional(tenant())->id;
+        if (!$tid || !($page = self::currentPage())) return false;
+        $cost = (int) Cache::get("bms:pagecost:t{$tid}:{$page[0]}", 0);
+        if ($cost < self::SLOW_MS) return false;
+        self::enqueue((int) $tid, $page[0], $page[1]);
+        self::$deferred = ['label' => $page[0], 'query' => $page[1], 'cost_ms' => $cost];
+        return true;
+    }
+
+    /** @return array{label:string,query:array,cost_ms:int}|null */
+    public static function deferred(): ?array
+    {
+        return self::$deferred;
     }
 
     public static function enqueue(int $tenantId, string $label, array $query): bool

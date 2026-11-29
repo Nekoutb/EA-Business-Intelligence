@@ -273,6 +273,15 @@ if (!function_exists('ea_cached')) {
             }
         }
 
+        // Cache miss in a web request on a page known to take longer than
+        // Cloudflare allows: list it for the background worker and answer
+        // "preparing" (App\Http\Middleware\DeferSlowPages) — never compute it
+        // inline into a 524.
+        if (!\App\Support\CacheFreshness::forcing() && !app()->runningInConsole()
+            && \App\Support\DataFreshness::shouldDefer()) {
+            throw new \RuntimeException('BMS_PAGE_DEFERRED');
+        }
+
         $value = $producer();
         $cache->put($full, ['__v' => $value, '__at' => time()], $ttl);
         \App\Support\CacheFreshness::note($key, time());

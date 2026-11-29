@@ -51,8 +51,13 @@ class ProfitabilityController extends Controller
                 // file instead of per scan.
                 $ref = (string) config_env('KPI_FILE_REF_FIELD', '');
                 $ref = in_array($ref, \App\Services\FileUnitEconomics::FIELDS, true) ? $ref : null;
-                $data = ea_cached("profitability_v4_{$year}_" . ($ref ?? 'scan') . '_' . \App\Services\ProductivityOverrides::fingerprint() . (\App\Services\FileCounts::clearanceMode() ? 'c' : ''), function () use ($client, $year, $assumptions, $ref) {
-                    return (new ProfitabilityService($client, $ref))->analyze($year, $assumptions);
+                // The master filter (type / year / month) sets the window, so
+                // YTD September and YTD October differ (they did not before).
+                $pType = strtolower((string) $request->query('period', 'ytd'));
+                $pSel  = ['type' => in_array($pType, ['ytd', 'mtd', 'month'], true) ? $pType : 'ytd',
+                          'year' => $year, 'month' => (int) $request->query('month', (int) $today->format('n'))];
+                $data = ea_cached("profitability_v5_{$pSel['type']}_{$year}_{$pSel['month']}_" . ($ref ?? 'scan') . '_' . \App\Services\ProductivityOverrides::fingerprint() . (\App\Services\FileCounts::clearanceMode() ? 'c' : ''), function () use ($client, $year, $assumptions, $ref, $pSel) {
+                    return (new ProfitabilityService($client, $ref))->analyze($year, $assumptions, null, $pSel);
                 });
             } catch (\Throwable $e) {
                 $error = ea_safe_error($e, 'profitability.index', 'Could not load profitability data.');

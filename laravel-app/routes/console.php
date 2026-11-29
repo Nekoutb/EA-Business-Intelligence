@@ -125,3 +125,12 @@ Schedule::command('bms:refresh-stale --seconds=240')
     ->withoutOverlapping(30)
     ->runInBackground()
     ->appendOutputTo(storage_path('logs/refresh-stale.log'));
+
+// Filter checker: every report page × three period selections, nightly.
+// Fails a page that crashes or ignores the filter; logs a summary line even
+// when everything passes (storage/logs/filter-check.log).
+Schedule::command('bms:filter-check')
+    ->dailyAt('03:30')
+    ->timezone('Africa/Douala')
+    ->withoutOverlapping(240)
+    ->runInBackground();
