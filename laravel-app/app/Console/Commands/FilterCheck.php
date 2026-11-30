@@ -89,6 +89,8 @@ final class FilterCheck extends Command
                         $status = 'FAIL'; $why = $err;
                     } elseif ($kind === 'none') {
                         $status = 'OK'; $why = 'renders (period-independent)';
+                    } elseif ($kind !== 'none' && ($fp['ytd_prev'] ?? null) === 'zero' && ($fp['ytd_last'] ?? null) === 'zero') {
+                        $status = 'SKIP'; $why = 'renders, but every figure is 0 (no data for this page)';
                     } elseif (!$monthHasData) {
                         $status = 'SKIP'; $why = 'no ledger entries in ' . $m->format('M Y');
                     } elseif ($fp['ytd_prev'] === $fp['ytd_last']) {
@@ -152,6 +154,7 @@ final class FilterCheck extends Command
                 $walk($v);
             }
             if ($nums === []) return [null, 'no figures on the page', $ms];
+            if (array_filter($nums, fn ($n) => $n != 0.0) === []) return ['zero', null, $ms];   // renders, but every figure is 0
             return [md5(json_encode($nums)), null, $ms];
         } catch (\Throwable $e) {
             return [null, get_class($e) . ': ' . mb_substr($e->getMessage(), 0, 140), (microtime(true) - $t0) * 1000];
