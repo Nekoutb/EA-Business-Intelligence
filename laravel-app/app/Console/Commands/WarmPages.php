@@ -90,6 +90,18 @@ class WarmPages extends Command
             $pages   = (array) config('warm.pages', []);
             $filter  = trim((string) $this->option('only'));
 
+            // Users mostly look at the last closed month: keep the dashboard
+            // for YTD to that month and for that month alone warm too, so
+            // opening it never waits for a compute.
+            $lm = (new \DateTimeImmutable('first day of this month'))->modify('-1 month');
+            foreach ($pages as $p) {
+                if (($p['label'] ?? '') !== 'dashboard') continue;
+                foreach (['ytd', 'month'] as $type) {
+                    $pages[] = array_merge($p, ['query' => ['period' => $type, 'year' => (int) $lm->format('Y'), 'month' => (int) $lm->format('n')]]);
+                }
+                break;
+            }
+
             foreach ($tenants as $tenant) {
                 app(TenantContext::class)->set($tenant);
                 $user = User::query()

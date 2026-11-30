@@ -51,9 +51,14 @@ final class DataFreshness
     }
 
     /** Called by ea_cached() on a cache hit with the entry's computed-at time. */
-    public static function check(int $computedAt): void
+    public static function check(int $computedAt, int $ttl = 0): void
     {
         $tid = optional(tenant())->id;
+        // Older than the normal lifetime: serve it, refresh it in the background.
+        if ($ttl > 0 && $tid && time() - $computedAt > $ttl && !self::$tried) {
+            self::$tried = true;
+            self::$queued = self::enqueueCurrentRequest((int) $tid);
+        }
         $changed = self::changedAt($tid);
         if ($changed === null || $computedAt >= $changed) return;
 

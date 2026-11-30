@@ -264,7 +264,7 @@ if (!function_exists('ea_cached')) {
                 // Computed before the tenant's data last changed? Still serve
                 // it (no inline recompute), but flag the page and list it for
                 // bms:refresh-stale.
-                \App\Support\DataFreshness::check((int) $hit['__at']);
+                \App\Support\DataFreshness::check((int) $hit['__at'], $ttl);
                 return $hit['__v'];
             }
             if ($hit !== null) {
@@ -283,7 +283,10 @@ if (!function_exists('ea_cached')) {
         }
 
         $value = $producer();
-        $cache->put($full, ['__v' => $value, '__at' => time()], $ttl);
+        // Kept for 14 days, not $ttl: once a period has been computed it is
+        // always served at once. An entry older than $ttl is refreshed in the
+        // background (DataFreshness::check) instead of expiring into a wait.
+        $cache->put($full, ['__v' => $value, '__at' => time()], max($ttl, 86400 * 14));
         \App\Support\CacheFreshness::note($key, time());
 
         return $value;
