@@ -459,6 +459,19 @@ if (!function_exists('current_period')) {
     function current_period(): array
     {
         $today = new \DateTimeImmutable();
+        // The filter in the URL wins over the remembered one: a link or a
+        // background compute (warm worker, filter checker) carries its period
+        // in the query and must not be answered with the session's choice.
+        try {
+            $q = request()->query();
+            if (in_array($q['period'] ?? null, ['ytd', 'mtd', 'month'], true)) {
+                return [
+                    'type'  => $q['period'],
+                    'year'  => (int) ($q['year']  ?? $today->format('Y')),
+                    'month' => (int) ($q['month'] ?? $today->format('m')),
+                ];
+            }
+        } catch (\Throwable $e) { /* no request (console): fall through */ }
         return [
             'type'  => session('bms.period.type',  'ytd'),
             'year'  => (int) session('bms.period.year',  (int) $today->format('Y')),

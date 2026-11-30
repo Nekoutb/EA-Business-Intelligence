@@ -70,7 +70,7 @@ final class FilterCheck extends Command
                 foreach ((array) config('warm.pages', []) as $page) {
                     $label = (string) ($page['label'] ?? '?');
                     if ($filter !== '' && !str_contains($label, $filter)) continue;
-                    if (isset($page['query']['period'])) continue;          // dashboard-mtd / -month: same page, own preset
+                    if (($page['query']['period'] ?? 'ytd') !== 'ytd') continue;   // dashboard-mtd / -month: same page as 'dashboard'
                     $module = $page['module'] ?? null;
                     if ($module !== null && !$tenant->moduleEnabled($module)) continue;
                     $kind = (string) ($page['period'] ?? 'flow');

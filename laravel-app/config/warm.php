@@ -53,7 +53,7 @@ return [
         ['period' => 'flow', 'label' => 'customer-insights', 'module' => 'customer_insights',     'controller' => \App\Http\Controllers\CustomerInsightsController::class,        'query' => []],
         ['period' => 'flow', 'label' => 'product-revenue',   'module' => 'product_revenue_tsd',   'controller' => \App\Http\Controllers\ProductRevenueTsdController::class,       'query' => []],
         ['period' => 'flow', 'label' => 'procurement',       'module' => 'procurement',           'controller' => \App\Http\Controllers\ProcurementController::class,             'query' => []],
-        ['period' => 'flow', 'label' => 'procurement-dash',  'module' => 'procurement_dashboard', 'controller' => \App\Http\Controllers\ProcurementController::class,             'query' => ['view' => 'dashboard']],
+        ['period' => 'as_at', 'label' => 'procurement-dash', 'module' => 'procurement_dashboard', 'controller' => \App\Http\Controllers\ProcurementController::class,             'query' => ['view' => 'dashboard']],
         ['period' => 'flow', 'label' => 'clearance-intel',   'module' => 'ci_overview',           'controller' => \App\Http\Controllers\ClearanceIntelController::class,          'query' => []],
         ['period' => 'none', 'label' => 'hr-productivity',   'module' => 'hr_productivity',       'controller' => \App\Http\Controllers\HrProductivityController::class,          'query' => []],
         ['period' => 'none', 'label' => 'fixed-assets',      'module' => 'fixed_assets',          'controller' => \App\Http\Controllers\FixedAssetsController::class,             'query' => []],

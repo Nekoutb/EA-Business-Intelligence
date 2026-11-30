@@ -103,7 +103,12 @@ class ProcurementController extends Controller
      */
     private function dashboard(Request $request)
     {
+        // As at last Sunday, or at the end of the month picked in the filter
+        // when that is earlier (YTD Sep shows the position at 30/09).
         $asAt = ProcurementDashboardService::asAtDate();
+        [, $selEnd] = ea_resolve_period(new \DateTimeImmutable(), current_period());
+        $selEnd = $selEnd->setTime(0, 0, 0);
+        if ($selEnd < $asAt) $asAt = $selEnd;
         $year = (int) $asAt->format('Y');
 
         $dash = null; $error = null;
