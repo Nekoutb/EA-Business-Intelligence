@@ -50,10 +50,47 @@ final class DataFreshness
         return self::$changedMemo[$tenantId];
     }
 
+    // ── Pages people open, recalculated every 6 hours (bms:refresh-saved) ──
+
+    private const VIEWED = 'bms:viewed:pages';
+    private static bool $remembered = false;
+
+    /** Note that this page + filter was opened, so the 6-hourly refresh keeps it current. */
+    public static function rememberView(int $tenantId): void
+    {
+        if (self::$remembered) return;
+        self::$remembered = true;
+        try {
+            $page = self::currentPage();
+            if ($page === null) return;
+            $query = array_map(fn ($v) => is_string($v) && ctype_digit($v) ? (int) $v : $v, $page[1]);
+            ksort($query);
+            $key = $tenantId . '|' . $page[0] . '|' . md5(json_encode($query));
+            $seen = (array) Cache::get(self::VIEWED, []);
+            if (isset($seen[$key]) && $seen[$key]['seen'] > time() - 3600) return;   // written at most hourly
+            Cache::lock(self::VIEWED . ':lock', 5)->block(3, function () use ($key, $tenantId, $page, $query) {
+                $seen = (array) Cache::get(self::VIEWED, []);
+                $seen[$key] = ['tenant_id' => $tenantId, 'label' => $page[0], 'query' => $query, 'seen' => time()];
+                Cache::forever(self::VIEWED, $seen);
+            });
+        } catch (\Throwable $e) { /* never break a page view */ }
+    }
+
+    /** @return array<string,array> pages opened in the last $days days (older ones are dropped). */
+    public static function viewedPages(int $days = 14): array
+    {
+        return (array) Cache::lock(self::VIEWED . ':lock', 5)->block(3, function () use ($days) {
+            $seen = array_filter((array) Cache::get(self::VIEWED, []), fn ($v) => ($v['seen'] ?? 0) > time() - $days * 86400);
+            Cache::forever(self::VIEWED, $seen);
+            return $seen;
+        });
+    }
+
     /** Called by ea_cached() on a cache hit with the entry's computed-at time. */
     public static function check(int $computedAt, int $ttl = 0): void
     {
         $tid = optional(tenant())->id;
+        if ($tid) self::rememberView((int) $tid);
         // Older than the normal lifetime: serve it, refresh it in the background.
         if ($ttl > 0 && $tid && time() - $computedAt > $ttl && !self::$tried) {
             self::$tried = true;
@@ -161,6 +198,7 @@ final class DataFreshness
         $tid = optional(tenant())->id;
         if (!$tid || !($page = self::currentPage())) return false;
         $cost = (int) Cache::get("bms:pagecost:t{$tid}:{$page[0]}", 0);
+        self::rememberView((int) $tid);
         if ($cost < self::SLOW_MS) return false;
         self::enqueue((int) $tid, $page[0], $page[1]);
         self::$deferred = ['label' => $page[0], 'query' => $page[1], 'cost_ms' => $cost];

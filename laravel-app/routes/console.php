@@ -126,6 +126,14 @@ Schedule::command('bms:refresh-stale --seconds=240')
     ->runInBackground()
     ->appendOutputTo(storage_path('logs/refresh-stale.log'));
 
+// Every 6 hours: recalculate and save again every page + filter opened in the
+// last 14 days (bms:refresh-stale does the work), so saved figures are never
+// more than ~6 hours old even if nobody opens them.
+Schedule::command('bms:refresh-saved')
+    ->cron('15 */6 * * *')
+    ->withoutOverlapping(30)
+    ->appendOutputTo(storage_path('logs/refresh-stale.log'));
+
 // Filter checker: every report page × three period selections, nightly.
 // Fails a page that crashes or ignores the filter; logs a summary line even
 // when everything passes (storage/logs/filter-check.log).
