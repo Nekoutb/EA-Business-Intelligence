@@ -167,5 +167,9 @@ return [
      */
     'cache_ttl' => (int) env('BI_CACHE_TTL', 21600), // 6 hours
 
+    // "Preparing these figures" page for a slow report opened on a filter
+    // with no saved result. Off: such a page is calculated in the request.
+    'defer_slow_pages' => (bool) env('BMS_DEFER_SLOW_PAGES', false),
+
     'cache_schema_version' => env('BI_CACHE_SCHEMA_VERSION', 'v1'),
 ];

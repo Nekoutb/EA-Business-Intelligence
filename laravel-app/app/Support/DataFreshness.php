@@ -22,7 +22,7 @@ use Illuminate\Support\Facades\Cache;
 final class DataFreshness
 {
     private const QUEUE     = 'bms:refresh:queue';
-    private const QUEUE_CAP = 200;
+    private const QUEUE_CAP = 3000;
 
     /** @var array<int,?int> per-request memo of tenant => changed-at */
     private static array $changedMemo = [];
@@ -199,6 +199,10 @@ final class DataFreshness
         if (!$tid || !($page = self::currentPage())) return false;
         $cost = (int) Cache::get("bms:pagecost:t{$tid}:{$page[0]}", 0);
         self::rememberView((int) $tid);
+        // Switched off by default (owner's decision, 01/12/2026): pages are
+        // prepared ahead (bms:prepare, bms:refresh-saved) and a miss is
+        // calculated in the request instead of showing a waiting page.
+        if (!config('bi.defer_slow_pages', false)) return false;
         if ($cost < self::SLOW_MS) return false;
         self::enqueue((int) $tid, $page[0], $page[1]);
         self::$deferred = ['label' => $page[0], 'query' => $page[1], 'cost_ms' => $cost];
@@ -211,18 +215,28 @@ final class DataFreshness
         return self::$deferred;
     }
 
-    public static function enqueue(int $tenantId, string $label, array $query): bool
+    /**
+     * List a page + filter for recalculation. $background items (preparing
+     * months ahead, the 6-hourly refresh) wait behind pages someone opened.
+     */
+    public static function enqueue(int $tenantId, string $label, array $query, bool $background = false): bool
     {
         // "9" (from a URL) and 9 (from the warm worker) are the same filter.
         $query = array_map(fn ($v) => is_string($v) && ctype_digit($v) ? (int) $v : $v, $query);
         ksort($query);
         $key = $tenantId . '|' . $label . '|' . md5(json_encode($query));
-        return (bool) Cache::lock(self::QUEUE . ':lock', 5)->block(3, function () use ($key, $tenantId, $label, $query) {
+        return (bool) Cache::lock(self::QUEUE . ':lock', 5)->block(3, function () use ($key, $tenantId, $label, $query, $background) {
             $q = (array) Cache::get(self::QUEUE, []);
-            if (isset($q[$key])) return true;            // already listed or running
+            if (isset($q[$key])) {                        // already listed or running
+                if (!$background && !empty($q[$key]['bg'])) {   // someone is now looking: move it forward
+                    $q[$key]['bg'] = false; $q[$key]['at'] = time();
+                    Cache::forever(self::QUEUE, $q);
+                }
+                return true;
+            }
             if (count($q) >= self::QUEUE_CAP) return false;
             $q[$key] = ['key' => $key, 'tenant_id' => $tenantId, 'label' => $label,
-                        'query' => $query, 'at' => time(), 'started' => null];
+                        'query' => $query, 'at' => time(), 'started' => null, 'bg' => $background];
             Cache::forever(self::QUEUE, $q);
             return true;
         });
@@ -240,7 +254,10 @@ final class DataFreshness
             $pick = null;
             foreach ($q as $k => $item) {
                 if ($item['started'] !== null && $item['started'] > time() - 1800) continue;
-                if ($pick === null || $item['at'] < $q[$pick]['at']) $pick = $k;
+                if ($pick === null) { $pick = $k; continue; }
+                $a = [!empty($item['bg']) ? 1 : 0, $item['at']];
+                $b = [!empty($q[$pick]['bg']) ? 1 : 0, $q[$pick]['at']];
+                if ($a < $b) $pick = $k;                  // pages people opened first, then oldest
             }
             if ($pick === null) return null;
             $q[$pick]['started'] = time();

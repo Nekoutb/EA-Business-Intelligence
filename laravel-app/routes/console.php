@@ -134,6 +134,14 @@ Schedule::command('bms:refresh-saved')
     ->withoutOverlapping(30)
     ->appendOutputTo(storage_path('logs/refresh-stale.log'));
 
+// 1st of each month, 01:00 Douala: prepare every report page for every month
+// of the last three closed months in the background (run by hand without
+// --months for the whole year).
+Schedule::command('bms:prepare --months=3')
+    ->monthlyOn(1, '01:00')
+    ->timezone('Africa/Douala')
+    ->appendOutputTo(storage_path('logs/refresh-stale.log'));
+
 // Filter checker: every report page × three period selections, nightly.
 // Fails a page that crashes or ignores the filter; logs a summary line even
 // when everything passes (storage/logs/filter-check.log).

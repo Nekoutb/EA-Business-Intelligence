@@ -23,7 +23,7 @@ final class RefreshSavedPages extends Command
     {
         $n = 0;
         foreach (DataFreshness::viewedPages(max(1, (int) $this->option('days'))) as $p) {
-            if (DataFreshness::enqueue((int) $p['tenant_id'], (string) $p['label'], (array) $p['query'])) $n++;
+            if (DataFreshness::enqueue((int) $p['tenant_id'], (string) $p['label'], (array) $p['query'], true)) $n++;
         }
         $this->info(sprintf('[%s] listed %d saved page(s) for recalculation.', date('Y-m-d H:i'), $n));
         return self::SUCCESS;
