@@ -175,6 +175,8 @@ final class DataFreshness
 
     public static function enqueue(int $tenantId, string $label, array $query): bool
     {
+        // "9" (from a URL) and 9 (from the warm worker) are the same filter.
+        $query = array_map(fn ($v) => is_string($v) && ctype_digit($v) ? (int) $v : $v, $query);
         ksort($query);
         $key = $tenantId . '|' . $label . '|' . md5(json_encode($query));
         return (bool) Cache::lock(self::QUEUE . ':lock', 5)->block(3, function () use ($key, $tenantId, $label, $query) {
