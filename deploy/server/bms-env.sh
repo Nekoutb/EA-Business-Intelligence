@@ -13,6 +13,7 @@
 #   database bms_<env> and MySQL user bms_<env>
 #   /etc/apache2/sites-available/<domain>*.conf and its certificate
 #   /root/bms-<env>-logins.txt                demo logins (root only)
+#   dev only: Docker container bms-dev-valkey  (Valkey cache, 127.0.0.1:6380)
 # It refuses "prod", never touches cron, and ends by proving production's
 # vhost, .env and root crontab are byte-for-byte what they were.
 set -euo pipefail
@@ -78,6 +79,63 @@ mysql -u root -e "CREATE USER IF NOT EXISTS '$DB_USER'@'localhost' IDENTIFIED BY
 mysql -u root -e "ALTER USER '$DB_USER'@'localhost' IDENTIFIED BY '$DB_PASS';"
 mysql -u root -e "GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'localhost'; FLUSH PRIVILEGES;"
 
+# ---------------------------------------------------------------- Valkey (dev only)
+# Dev tries out the planned cache switch: reports are cached in Valkey
+# (a free, Redis-compatible store) instead of the MySQL "cache" table.
+# It runs in its own Docker container, reachable only from this server
+# (127.0.0.1:6380), capped at 128 MB and kept in memory only: it holds
+# nothing that cannot be rebuilt, and production does not use it.
+# Sessions and queued jobs stay in MySQL, as in production.
+CACHE_LINES="CACHE_STORE=database"
+if [ "$ENV_NAME" = "dev" ]; then
+  say "Valkey cache for dev (container bms-dev-valkey)"
+  command -v docker >/dev/null || { echo "Docker is needed on server 6 for dev's Valkey cache." >&2; exit 1; }
+  VK_NAME="bms-dev-valkey"
+  VK_IMAGE="valkey/valkey:8.1-alpine"
+  VK_PORT=6380
+  VK_DIR="$BASE/shared/valkey"
+  VK_PASS="$(old REDIS_PASSWORD)"
+  [ -n "$VK_PASS" ] || VK_PASS="$(openssl rand -hex 24)"   # kept only in .env and valkey.conf
+  install -d -m 700 "$VK_DIR"
+  # Readable inside the container; the folder around it is root-only.
+  cat > "$VK_DIR/valkey.conf.new" <<EOF
+requirepass $VK_PASS
+maxmemory 128mb
+maxmemory-policy allkeys-lru
+save ""
+appendonly no
+EOF
+  chmod 644 "$VK_DIR/valkey.conf.new"
+  RECREATE=0
+  cmp -s "$VK_DIR/valkey.conf.new" "$VK_DIR/valkey.conf" || RECREATE=1
+  mv -f "$VK_DIR/valkey.conf.new" "$VK_DIR/valkey.conf"
+  [ "$(docker inspect -f '{{.State.Running}}' "$VK_NAME" 2>/dev/null || echo none)" = "true" ] || RECREATE=1
+  [ "$(docker inspect -f '{{.Config.Image}}' "$VK_NAME" 2>/dev/null || echo none)" = "$VK_IMAGE" ] || RECREATE=1
+  if [ "$RECREATE" = 1 ]; then
+    docker rm -f "$VK_NAME" >/dev/null 2>&1 || true
+    if ss -ltn "( sport = :$VK_PORT )" | grep -q LISTEN; then
+      echo "Port $VK_PORT is already used by something else on server 6; not starting Valkey." >&2; exit 1
+    fi
+    docker run -d --name "$VK_NAME" --restart unless-stopped \
+      -p "127.0.0.1:$VK_PORT:6379" --memory 256m --cpus 0.5 \
+      -v "$VK_DIR/valkey.conf:/usr/local/etc/valkey/valkey.conf:ro" \
+      "$VK_IMAGE" valkey-server /usr/local/etc/valkey/valkey.conf >/dev/null
+  fi
+  for i in $(seq 1 15); do
+    [ "$(docker exec "$VK_NAME" valkey-cli --no-auth-warning -a "$VK_PASS" ping 2>/dev/null)" = "PONG" ] && break
+    sleep 1
+  done
+  [ "$(docker exec "$VK_NAME" valkey-cli --no-auth-warning -a "$VK_PASS" ping 2>/dev/null)" = "PONG" ] \
+    || { echo "Valkey did not answer." >&2; docker logs --tail 20 "$VK_NAME" >&2 || true; exit 1; }
+  echo "Valkey answers on 127.0.0.1:$VK_PORT ($VK_IMAGE)."
+  CACHE_LINES="CACHE_STORE=redis
+REDIS_CLIENT=predis
+REDIS_HOST=127.0.0.1
+REDIS_PORT=$VK_PORT
+REDIS_PASSWORD=$VK_PASS
+REDIS_PREFIX=bms_${ENV_NAME}_"
+fi
+
 # ---------------------------------------------------------------- .env
 # Rewritten on every deploy, so the neutral settings (mail to the log, no
 # warm worker) can never drift. Only APP_KEY and the DB password carry over.
@@ -104,7 +162,7 @@ DB_PASSWORD=$DB_PASS
 
 SESSION_DRIVER=database
 SESSION_LIFETIME=120
-CACHE_STORE=database
+$CACHE_LINES
 CACHE_PREFIX=bms_${ENV_NAME}_
 QUEUE_CONNECTION=database
 
@@ -149,6 +207,16 @@ foreach (["super@local", "owner@demo.local"] as $e) {
 echo "rotated=".$n;
 ' 2>/dev/null | grep -oE 'rotated=[0-9]+' || echo 'rotated=?')"
 echo "Demo logins: $ROTATED (new passwords, if any, are in $LOGINS on the server)"
+
+if [ "$ENV_NAME" = "dev" ]; then
+  VK_CHECK="$(php artisan tinker --execute='
+$s = config("cache.default");
+Illuminate\Support\Facades\Cache::put("bms:valkey-check", "ok", 60);
+echo "store=".$s." read=".Illuminate\Support\Facades\Cache::get("bms:valkey-check");
+' 2>/dev/null | grep -oE 'store=[a-z]+ read=[a-z]*' || echo 'store=? read=?')"
+  echo "App cache check: $VK_CHECK"
+  [ "$VK_CHECK" = "store=redis read=ok" ] || { echo "The app is not reading and writing its cache in Valkey." >&2; exit 1; }
+fi
 
 # ---------------------------------------------------------------- caches + permissions
 say "Caches and permissions"
