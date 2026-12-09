@@ -156,6 +156,10 @@ return [
      */
     'warehouse_revenue' => (bool) env('BI_WAREHOUSE_REVENUE', true),
 
+    // Sync the extra GL line / account columns the warehouse reads need
+    // (partner, residual, due date, company…). false = sync as before.
+    'warehouse_ext_columns' => (bool) env('BMS_WAREHOUSE_EXT_COLUMNS', true),
+
     /**
      * How long a computed dataset may be SERVED, not how often it refreshes.
      * The bms:warm worker recomputes pages as fast as it can sweep; this TTL

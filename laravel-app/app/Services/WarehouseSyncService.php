@@ -213,11 +213,26 @@ final class WarehouseSyncService
 
     private function syncAccounts(bool $full): int
     {
-        return $this->pull('account.account', $full,
-            ['code', 'name', 'write_date'],
-            function (array $r) {
+        // Efficiency step 4: company, reconcilable, type and deprecated, so
+        // account searches can be answered locally. Probed per instance
+        // (account_type is Odoo 16+, company_id became company_ids in 17).
+        $ext = $this->extEnabled('wh_dim_account');
+        $fields = ['code', 'name', 'write_date'];
+        $opt = [];
+        if ($ext) {
+            foreach (['company_id', 'reconcile', 'account_type', 'deprecated'] as $f) {
+                if ($this->hasField('account.account', $f)) $opt[] = $f;
+            }
+            $fields = array_merge($fields, $opt);
+            // Rows written before the columns existed: one full pass (a chart
+            // of accounts is a few hundred rows).
+            if (!$full && $this->hasStaleExt('wh_dim_account')) $full = true;
+        }
+
+        return $this->pull('account.account', $full, $fields,
+            function (array $r) use ($ext, $opt) {
                 $code = (string) ($r['code'] ?: '');
-                return [
+                $row = [
                     'tenant_id'     => $this->tenant->id,
                     'odoo_id'       => $this->id($r['id']),
                     'code'          => mb_substr($code, 0, 32),
@@ -225,8 +240,139 @@ final class WarehouseSyncService
                     'account_class' => $code !== '' ? substr($code, 0, 1) : null,
                     'write_date'    => $this->dt($r['write_date'] ?? null),
                 ];
+                if ($ext) {
+                    $row['company_odoo_id'] = in_array('company_id', $opt, true) ? $this->ref($r['company_id'] ?? null) : null;
+                    $row['reconcile']       = in_array('reconcile', $opt, true) ? (bool) ($r['reconcile'] ?? false) : null;
+                    $row['account_type']    = in_array('account_type', $opt, true)
+                        ? (mb_substr((string) ($r['account_type'] ?: ''), 0, 64) ?: null) : null;
+                    $row['deprecated']      = in_array('deprecated', $opt, true) ? (bool) ($r['deprecated'] ?? false) : null;
+                    $row['ext_v']           = 1;
+                }
+                return $row;
             },
             'wh_dim_account');
+    }
+
+    // ── Extended columns (efficiency step 4) ────────────────────────────
+
+    /** Extra fields read for GL lines; every Odoo version since 13 has them. */
+    private const GL_EXT_FIELDS = ['partner_id', 'company_id', 'name', 'move_name', 'date_maturity',
+                                   'amount_residual', 'reconciled'];
+
+    /** @var array<string,bool> table => has the extended columns */
+    private array $extTables = [];
+
+    /** Whether the extended columns are synced (config + migration ran). */
+    private function extEnabled(string $table): bool
+    {
+        if (!config('bi.warehouse_ext_columns', true)) return false;
+        return $this->extTables[$table] ??= (bool) rescue(
+            fn () => \Illuminate\Support\Facades\Schema::connection(ea_tdb()->getName())->hasColumn($table, 'ext_v'),
+            false, false);
+    }
+
+    /** GL lines get the extended columns only when the instance has every one. */
+    private function glExt(): bool
+    {
+        if (!$this->extEnabled('wh_fact_gl_line')) return false;
+        foreach (self::GL_EXT_FIELDS as $f) {
+            if (!$this->hasField('account.move.line', $f)) return false;
+        }
+        return true;
+    }
+
+    /** Fields read for one GL line. */
+    private function glFields(): array
+    {
+        $base = ['move_id', 'account_id', 'product_id', 'journal_id', 'quantity', 'price_unit', 'discount',
+                 'price_subtotal', 'debit', 'credit', 'parent_state', 'date', 'write_date', 'display_type'];
+        return $this->glExt() ? array_merge($base, self::GL_EXT_FIELDS) : $base;
+    }
+
+    /** Rows of this source written before the extended columns existed. */
+    private function hasStaleExt(string $table): bool
+    {
+        return ea_tdb()->table($table)
+            ->where('tenant_id', $this->tenant->id)
+            ->whereBetween('odoo_id', $this->source->idRange())
+            ->where('ext_v', 0)
+            ->exists();
+    }
+
+    /**
+     * Keep open items current. amount_residual and reconciled change when a
+     * payment is matched, and that does not reliably bump the line's
+     * write_date, so the incremental window can miss it. Each run therefore
+     * re-reads Odoo's current open items (unreconciled, posted, on
+     * reconcilable accounts) and every line the warehouse still holds as open
+     * that Odoo no longer lists, and corrects both.
+     *
+     * @return array{open:int, updated:int, complete:bool}
+     */
+    public function refreshOpenItems(): array
+    {
+        if (!$this->glExt() || $this->hasStaleExt('wh_fact_gl_line')) {
+            return ['open' => 0, 'updated' => 0, 'complete' => false];
+        }
+        $open = []; $lastId = 0; $complete = false;
+        while (true) {
+            $page = $this->odoo->searchRead('account.move.line',
+                [['reconciled', '=', false], ['account_id.reconcile', '=', true],
+                 ['parent_state', '=', 'posted'], ['id', '>', $lastId]],
+                ['id', 'amount_residual', 'reconciled'],
+                ['limit' => 2000, 'order' => 'id asc']);
+            if ($page === []) { $complete = true; break; }
+            foreach ($page as $r) $open[(int) $r['id']] = [(float) ($r['amount_residual'] ?? 0), (bool) ($r['reconciled'] ?? false)];
+            $lastId = (int) $page[count($page) - 1]['id'];
+            if (count($page) < 2000) { $complete = true; break; }
+            if ($this->deadline > 0 && microtime(true) >= $this->deadline) break;
+        }
+
+        $updated = $this->writeResiduals($open);
+        if ($complete) {
+            // Held as open here but no longer open in Odoo: read them back.
+            $whOpen = ea_tdb()->table('wh_fact_gl_line as l')
+                ->join('wh_dim_account as a', fn ($j) => $j->on('a.tenant_id', '=', 'l.tenant_id')->on('a.odoo_id', '=', 'l.account_odoo_id'))
+                ->where('l.tenant_id', $this->tenant->id)
+                ->whereBetween('l.odoo_id', $this->source->idRange())
+                ->where('l.reconciled', false)->where('a.reconcile', true)->where('l.parent_state', 'posted')
+                ->pluck('l.odoo_id')->map(fn ($i) => $this->raw($i))->all();
+            $closed = array_values(array_diff($whOpen, array_keys($open)));
+            foreach (array_chunk($closed, 1000) as $chunk) {
+                $recs = $this->odoo->searchRead('account.move.line', [['id', 'in', $chunk]],
+                    ['id', 'amount_residual', 'reconciled'], []);
+                $vals = [];
+                foreach ($recs as $r) $vals[(int) $r['id']] = [(float) ($r['amount_residual'] ?? 0), (bool) ($r['reconciled'] ?? false)];
+                $updated += $this->writeResiduals($vals);
+            }
+        }
+        if ($updated > 0) $this->changed = true;
+        return ['open' => count($open), 'updated' => $updated, 'complete' => $complete];
+    }
+
+    /** @param array<int, array{0: float, 1: bool}> $vals Odoo id => [residual, reconciled] */
+    private function writeResiduals(array $vals): int
+    {
+        $n = 0;
+        foreach (array_chunk($vals, 500, true) as $chunk) {
+            $ids = array_map(fn ($i) => $this->id($i), array_keys($chunk));
+            $when = str_repeat(' WHEN ? THEN ?', count($chunk));
+            $res = $rec = $when;
+            $bRes = []; $bRec = [];
+            foreach ($chunk as $id => [$r, $c]) {
+                array_push($bRes, $this->id($id), round($r, 2));
+                array_push($bRec, $this->id($id), $c ? 1 : 0);
+            }
+            $in = implode(',', array_fill(0, count($ids), '?'));
+            $n += ea_tdb()->update(
+                "UPDATE wh_fact_gl_line SET amount_residual = CASE odoo_id{$res} END, reconciled = CASE odoo_id{$rec} END
+                  WHERE tenant_id = ? AND odoo_id IN ({$in})
+                    AND (amount_residual IS NULL OR reconciled IS NULL
+                         OR amount_residual <> CASE odoo_id{$res} END OR reconciled <> CASE odoo_id{$rec} END)",
+                array_merge($bRes, $bRec, [$this->tenant->id], $ids, $bRes, $bRec)
+            );
+        }
+        return $n;
     }
 
     // ── Facts ───────────────────────────────────────────────────────────
@@ -359,9 +505,7 @@ final class WarehouseSyncService
      */
     private function syncGlLines(bool $full): int
     {
-        return $this->pull('account.move.line', $full,
-            ['move_id', 'account_id', 'product_id', 'journal_id', 'quantity', 'price_unit', 'discount',
-             'price_subtotal', 'debit', 'credit', 'parent_state', 'date', 'write_date', 'display_type'],
+        return $this->pull('account.move.line', $full, $this->glFields(),
             fn (array $r) => $this->glRow($r),
             'wh_fact_gl_line');
     }
@@ -374,6 +518,25 @@ final class WarehouseSyncService
     private function glRow(array $r): array
     {
         $mv = $r['move_id'] ?? null;
+        $row = $this->glBaseRow($r, $mv);
+        if ($this->glExt()) {
+            $row += [
+                'partner_odoo_id' => $this->ref($r['partner_id'] ?? null),
+                'company_odoo_id' => $this->ref($r['company_id'] ?? null),
+                'display_type'    => mb_substr((string) ($r['display_type'] ?: ''), 0, 32) ?: null,
+                'name'            => mb_substr((string) ($r['name'] ?: ''), 0, 255) ?: null,
+                'move_name'       => mb_substr((string) ($r['move_name'] ?: (is_array($mv) ? ($mv[1] ?? '') : '')), 0, 64) ?: null,
+                'date_maturity'   => $this->d($r['date_maturity'] ?? null),
+                'amount_residual' => round((float) ($r['amount_residual'] ?? 0), 2),
+                'reconciled'      => (bool) ($r['reconciled'] ?? false),
+                'ext_v'           => 1,
+            ];
+        }
+        return $row;
+    }
+
+    private function glBaseRow(array $r, mixed $mv): array
+    {
         return [
             'tenant_id'       => $this->tenant->id,
             'odoo_id'         => $this->id($r['id']),
@@ -542,11 +705,16 @@ final class WarehouseSyncService
     public function backfillGlColumns(): array
     {
         $filled = 0; $removed = 0;
+        $ext = $this->glExt();
+        $stale = function ($q) use ($ext) {
+            $q->whereNull('gl_date')->orWhereNull('parent_state')->orWhere('parent_state', '');
+            if ($ext) $q->orWhere('ext_v', 0);
+        };
 
         while (true) {
             $ids = ea_tdb()->table('wh_fact_gl_line')
                 ->where('tenant_id', $this->tenant->id)
-                ->where(fn ($q) => $q->whereNull('gl_date')->orWhereNull('parent_state')->orWhere('parent_state', ''))
+                ->where($stale)
                 ->whereBetween('odoo_id', $this->source->idRange())
                 ->orderBy('odoo_id')
                 ->limit(self::PAGE)
@@ -556,9 +724,7 @@ final class WarehouseSyncService
             $ids = array_map(fn ($i) => $this->raw($i), $ids);
 
             $recs = $this->odoo->searchRead('account.move.line', [['id', 'in', $ids]],
-                ['id', 'move_id', 'account_id', 'product_id', 'journal_id', 'quantity', 'price_unit',
-                 'discount', 'price_subtotal', 'debit', 'credit', 'parent_state', 'date', 'write_date',
-                 'display_type'], []);
+                array_merge(['id'], $this->glFields()), []);
 
             $batch = []; $seen = [];
             foreach ($recs as $r) {
@@ -590,7 +756,7 @@ final class WarehouseSyncService
         $left = ea_tdb()->table('wh_fact_gl_line')
             ->where('tenant_id', $this->tenant->id)
             ->whereBetween('odoo_id', $this->source->idRange())
-            ->where(fn ($q) => $q->whereNull('gl_date')->orWhereNull('parent_state')->orWhere('parent_state', ''))
+            ->where($stale)
             ->count();
 
         return ['filled' => $filled, 'removed' => $removed, 'remaining' => $left];
