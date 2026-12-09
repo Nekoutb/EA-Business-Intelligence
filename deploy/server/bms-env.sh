@@ -85,8 +85,13 @@ mysql -u root -e "GRANT ALL PRIVILEGES ON \`$DB_NAME\`.* TO '$DB_USER'@'localhos
 # It runs in its own Docker container, reachable only from this server
 # (127.0.0.1:6380), capped at 128 MB and kept in memory only: it holds
 # nothing that cannot be rebuilt, and production does not use it.
-# Sessions and queued jobs stay in MySQL, as in production.
-CACHE_LINES="CACHE_STORE=database"
+# Efficiency step 6: sessions and queued jobs are in Valkey too on dev, and
+# the cache falls back to files if Valkey is unreachable (CACHE_STORE=failover).
+# Only keys with an expiry are evicted when it is full (volatile-lru), so
+# queued jobs and the cache's version counters are never dropped.
+CACHE_LINES="CACHE_STORE=database
+SESSION_DRIVER=database
+QUEUE_CONNECTION=database"
 if [ "$ENV_NAME" = "dev" ]; then
   say "Valkey cache for dev (container bms-dev-valkey)"
   command -v docker >/dev/null || { echo "Docker is needed on server 6 for dev's Valkey cache." >&2; exit 1; }
@@ -100,8 +105,8 @@ if [ "$ENV_NAME" = "dev" ]; then
   # Readable inside the container; the folder around it is root-only.
   cat > "$VK_DIR/valkey.conf.new" <<EOF
 requirepass $VK_PASS
-maxmemory 128mb
-maxmemory-policy allkeys-lru
+maxmemory 200mb
+maxmemory-policy volatile-lru
 save ""
 appendonly no
 EOF
@@ -128,7 +133,9 @@ EOF
   [ "$(docker exec "$VK_NAME" valkey-cli --no-auth-warning -a "$VK_PASS" ping 2>/dev/null)" = "PONG" ] \
     || { echo "Valkey did not answer." >&2; docker logs --tail 20 "$VK_NAME" >&2 || true; exit 1; }
   echo "Valkey answers on 127.0.0.1:$VK_PORT ($VK_IMAGE)."
-  CACHE_LINES="CACHE_STORE=redis
+  CACHE_LINES="CACHE_STORE=failover
+SESSION_DRIVER=redis
+QUEUE_CONNECTION=redis
 REDIS_CLIENT=predis
 REDIS_HOST=127.0.0.1
 REDIS_PORT=$VK_PORT
@@ -169,11 +176,9 @@ DB_DATABASE=$DB_NAME
 DB_USERNAME=$DB_USER
 DB_PASSWORD=$DB_PASS
 
-SESSION_DRIVER=database
 SESSION_LIFETIME=120
 $CACHE_LINES
 CACHE_PREFIX=bms_${ENV_NAME}_
-QUEUE_CONNECTION=database
 
 BCRYPT_ROUNDS=12
 BI_AUTH_FALLBACK_ENABLED=false
@@ -223,10 +228,11 @@ if [ "$ENV_NAME" = "dev" ]; then
   VK_CHECK="$(php artisan tinker --execute='
 $s = config("cache.default");
 Illuminate\Support\Facades\Cache::put("bms:valkey-check", "ok", 60);
-echo "store=".$s." read=".Illuminate\Support\Facades\Cache::get("bms:valkey-check");
+$r = Illuminate\Support\Facades\Cache::store("redis")->get("bms:valkey-check");
+echo "store=".$s." read=".$r;
 ' 2>/dev/null | grep -oE 'store=[a-z]+ read=[a-z]*' || echo 'store=? read=?')"
   echo "App cache check: $VK_CHECK"
-  [ "$VK_CHECK" = "store=redis read=ok" ] || { echo "The app is not reading and writing its cache in Valkey." >&2; exit 1; }
+  [ "$VK_CHECK" = "store=failover read=ok" ] || { echo "The app is not reading and writing its cache in Valkey." >&2; exit 1; }
 fi
 
 # ---------------------------------------------------------------- caches + permissions

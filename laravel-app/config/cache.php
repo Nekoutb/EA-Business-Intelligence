@@ -90,6 +90,14 @@ return [
             'driver' => 'octane',
         ],
 
+        // Efficiency step 6: Valkey (Redis protocol), falling back to the
+        // file cache while Valkey cannot be reached. CACHE_STORE=failover.
+        'failover' => [
+            'driver' => 'failover',
+            'stores' => [env('CACHE_FAILOVER_PRIMARY', 'redis'), env('CACHE_FAILOVER_FALLBACK', 'file')],
+            'retry_after' => (int) env('CACHE_FAILOVER_RETRY_AFTER', 30),
+        ],
+
     ],
 
     /*

@@ -21,6 +21,18 @@ class AppServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // Efficiency step 6: cache store "failover" = Valkey, or the file
+        // cache while Valkey cannot be reached (App\Support\Cache\FailoverStore).
+        \Illuminate\Support\Facades\Cache::extend('failover', function ($app, array $config) {
+            [$primary, $fallback] = array_pad((array) ($config['stores'] ?? ['redis', 'file']), 2, 'file');
+            return \Illuminate\Support\Facades\Cache::repository(new \App\Support\Cache\FailoverStore(
+                \Illuminate\Support\Facades\Cache::store($primary),
+                \Illuminate\Support\Facades\Cache::store($fallback),
+                (string) $primary,
+                (int) ($config['retry_after'] ?? 30),
+            ));
+        });
+
         // Safety net for slow / memory-heavy Odoo-backed pages.
         //
         // - max_execution_time: bumped to 120s so a single slow upstream

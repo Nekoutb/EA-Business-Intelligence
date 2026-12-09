@@ -157,6 +157,10 @@ return [
             'password' => env('REDIS_PASSWORD'),
             'port' => env('REDIS_PORT', '6379'),
             'database' => env('REDIS_DB', '0'),
+            // Fail fast so the cache falls back to files (FailoverStore)
+            // instead of every page waiting on an unreachable Valkey.
+            'timeout' => (float) env('REDIS_TIMEOUT', 2),
+            'read_write_timeout' => (float) env('REDIS_READ_TIMEOUT', 10),
         ],
 
         'cache' => [
@@ -166,6 +170,8 @@ return [
             'password' => env('REDIS_PASSWORD'),
             'port' => env('REDIS_PORT', '6379'),
             'database' => env('REDIS_CACHE_DB', '1'),
+            'timeout' => (float) env('REDIS_TIMEOUT', 2),
+            'read_write_timeout' => (float) env('REDIS_READ_TIMEOUT', 10),
         ],
 
     ],

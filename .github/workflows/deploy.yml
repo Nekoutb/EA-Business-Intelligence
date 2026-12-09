@@ -194,6 +194,42 @@ jobs:
               EXISTING_APP_KEY=$(grep -E '^APP_KEY=' .env | head -n1 | cut -d= -f2- || true)
             fi
 
+            # ==================== VALKEY (efficiency step 6, OFF) ====================
+            # Cache, sessions and queued jobs in Valkey (free, Redis-compatible)
+            # instead of MySQL, with the file cache as fallback. Off until
+            # USE_VALKEY is set to "true" here; dev runs it already (see
+            # deploy/EFFICIENCY.md). Docker container bms-valkey on
+            # 127.0.0.1:6381, 1 GB, memory only; only keys with an expiry are
+            # evicted, so queued jobs are never dropped. To undo: set it back
+            # to "false" and promote; the container can then be removed with
+            # `docker rm -f bms-valkey`.
+            USE_VALKEY="false"
+            STORE_LINES="SESSION_DRIVER=database
+            CACHE_STORE=database
+            QUEUE_CONNECTION=database"
+            if [ "$USE_VALKEY" = "true" ] && command -v docker >/dev/null; then
+              VK_DIR=/var/lib/bms-valkey; VK_PORT=6381
+              VK_PASS=$( [ -f .env ] && grep -E '^REDIS_PASSWORD=' .env | head -n1 | cut -d= -f2- || true)
+              [ -n "$VK_PASS" ] || VK_PASS=$(openssl rand -hex 24)
+              install -d -m 700 "$VK_DIR"
+              printf 'requirepass %s\nmaxmemory 1gb\nmaxmemory-policy volatile-lru\nsave ""\nappendonly no\n' "$VK_PASS" > "$VK_DIR/valkey.conf"
+              chmod 644 "$VK_DIR/valkey.conf"
+              if [ "$(docker inspect -f '{{.State.Running}}' bms-valkey 2>/dev/null || echo none)" != "true" ]; then
+                docker rm -f bms-valkey >/dev/null 2>&1 || true
+                docker run -d --name bms-valkey --restart unless-stopped -p 127.0.0.1:$VK_PORT:6379 --memory 1200m \
+                  -v "$VK_DIR/valkey.conf:/usr/local/etc/valkey/valkey.conf:ro" valkey/valkey:8.1-alpine \
+                  valkey-server /usr/local/etc/valkey/valkey.conf >/dev/null
+              fi
+              STORE_LINES="SESSION_DRIVER=redis
+            CACHE_STORE=failover
+            QUEUE_CONNECTION=redis
+            REDIS_CLIENT=predis
+            REDIS_HOST=127.0.0.1
+            REDIS_PORT=$VK_PORT
+            REDIS_PASSWORD=$VK_PASS
+            REDIS_PREFIX=bms_prod_"
+            fi
+
             cat > .env << EOF
             APP_NAME=EAMS
             APP_ENV=production
@@ -212,10 +248,8 @@ jobs:
             DB_USERNAME=$DB_USER
             DB_PASSWORD=$DB_PASS
 
-            SESSION_DRIVER=database
             SESSION_LIFETIME=120
-            CACHE_STORE=database
-            QUEUE_CONNECTION=database
+            $STORE_LINES
 
             BCRYPT_ROUNDS=12
 
