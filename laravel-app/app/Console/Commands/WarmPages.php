@@ -35,7 +35,9 @@ class WarmPages extends Command
                             {--tenant= : Only this tenant slug}
                             {--only=   : Only pages whose label contains this string}
                             {--report  : Print per-tenant/page timing averages from the metrics log}
-                            {--errors  : List the pages that failed in recent sweeps, with the error}';
+                            {--errors  : List the pages that failed in recent sweeps, with the error}
+                            {--queue   : Put every page on the warm queue (parallel workers) instead of computing here}
+                            {--force   : Sweep even when pages are rebuilt after each sync (warm.mode=after_sync)}';
 
     protected $description = 'Pre-compute every heavy page per tenant so web requests serve cached data (async-data worker)';
 
@@ -50,6 +52,23 @@ class WarmPages extends Command
 
         if (!config('warm.enabled', true)) {
             $this->warn('warm.enabled=false — skipped.');
+            return self::SUCCESS;
+        }
+
+        if ($this->option('queue')) {
+            $n = 0;
+            $q = Tenant::real();
+            if (defined(Tenant::class . '::STATUS_SUSPENDED')) $q->where('status', '!=', Tenant::STATUS_SUSPENDED);
+            if (($only = trim((string) $this->option('tenant'))) !== '') $q->where('slug', $only);
+            foreach ($q->orderBy('id')->get() as $tenant) $n += self::dispatchFor($tenant, trim((string) $this->option('only')));
+            $this->info("Queued {$n} page(s) on the '" . config('warm.queue', 'warm') . "' queue.");
+            return self::SUCCESS;
+        }
+
+        // Pages are rebuilt after each warehouse sync instead (step 5). The
+        // crontab entry that still calls this every few minutes becomes a no-op.
+        if (config('warm.mode', 'after_sync') === 'after_sync' && !$this->option('force')) {
+            $this->line('warm.mode=after_sync: pages are rebuilt after each warehouse sync — sweep skipped (--force to run it).');
             return self::SUCCESS;
         }
 
@@ -91,20 +110,8 @@ class WarmPages extends Command
                 $query->where('slug', $only);
             }
             $tenants = $query->orderBy('id')->get();
-            $pages   = (array) config('warm.pages', []);
+            $pages   = self::pages();
             $filter  = trim((string) $this->option('only'));
-
-            // Users mostly look at the last closed month: keep the dashboard
-            // for YTD to that month and for that month alone warm too, so
-            // opening it never waits for a compute.
-            $lm = (new \DateTimeImmutable('first day of this month'))->modify('-1 month');
-            foreach ($pages as $p) {
-                if (($p['label'] ?? '') !== 'dashboard') continue;
-                foreach (['ytd', 'month'] as $type) {
-                    $pages[] = array_merge($p, ['query' => ['period' => $type, 'year' => (int) $lm->format('Y'), 'month' => (int) $lm->format('n')]]);
-                }
-                break;
-            }
 
             foreach ($tenants as $tenant) {
                 app(TenantContext::class)->set($tenant);
@@ -150,6 +157,51 @@ class WarmPages extends Command
     }
 
     /**
+     * Every page to keep warm, in priority order: config/warm.php plus the
+     * dashboard for YTD to the last closed month and that month alone
+     * (users mostly look at the last closed month).
+     */
+    public static function pages(): array
+    {
+        $pages = (array) config('warm.pages', []);
+        $lm = (new \DateTimeImmutable('first day of this month'))->modify('-1 month');
+        foreach ($pages as $p) {
+            if (($p['label'] ?? '') !== 'dashboard') continue;
+            foreach (['ytd', 'month'] as $type) {
+                $pages[] = array_merge($p, ['query' => ['period' => $type, 'year' => (int) $lm->format('Y'), 'month' => (int) $lm->format('n')]]);
+            }
+            break;
+        }
+        return $pages;
+    }
+
+    /**
+     * Queue every page of one client on the warm queue (step 5): called
+     * right after a warehouse sync that found new data for the client.
+     * Returns how many pages were queued.
+     */
+    public static function dispatchFor(Tenant $tenant, string $only = ''): int
+    {
+        $n = 0;
+        foreach (self::pages() as $page) {
+            if ($only !== '' && !str_contains((string) ($page['label'] ?? ''), $only)) continue;
+            $module = $page['module'] ?? null;
+            if ($module !== null && !$tenant->moduleEnabled($module)) continue;
+            \App\Jobs\WarmPageJob::dispatch((int) $tenant->id, $page);
+            $n++;
+        }
+        return $n;
+    }
+
+    /** Append one line to the metrics log (shared with the queued jobs). */
+    public static function writeMetric(string $tenant, string $page, float $ms, bool $ok, ?string $note): void
+    {
+        @file_put_contents(self::metricsPath(), json_encode([
+            'ts' => date('c'), 'tenant' => $tenant, 'page' => $page, 'ms' => (int) round($ms), 'ok' => $ok, 'note' => $note,
+        ], JSON_UNESCAPED_SLASHES) . PHP_EOL, FILE_APPEND | LOCK_EX);
+    }
+
+    /**
      * Recompute one page exactly the way a web hit would: bind a request,
      * start a session, authenticate a tenant user, run the controller, and
      * render the view — with the force switch on so every ea_cached() in the
@@ -178,7 +230,9 @@ class WarmPages extends Command
             CacheFreshness::force(true);
             \App\Support\WarehouseReads::setPage((string) ($page['label'] ?? ''));
             $controller = app((string) $page['controller']);
-            $response   = app()->call([$controller, (string) ($page['action'] ?? 'index')]);
+            // Route parameters some pages need ({tenant} = the client's id).
+            $params = array_map(fn ($v) => $v === '{tenant}' ? (int) $tenant->id : $v, (array) ($page['params'] ?? []));
+            $response   = app()->call([$controller, (string) ($page['action'] ?? 'index')], $params);
 
             // DO NOT render the view. The datasets are cached by the
             // controller run itself, and rendering from the worker made this

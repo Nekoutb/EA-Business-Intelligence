@@ -55,6 +55,7 @@ class WarehouseSync extends Command
         try {
             foreach ($query->orderBy('id')->get() as $tenant) {
                 $this->line("→ {$tenant->slug}" . ($full ? ' (full backfill)' : ''));
+                $tenantChanged = false;
                 try {
                     app(TenantContext::class)->set($tenant);
 
@@ -155,12 +156,24 @@ class WarehouseSync extends Command
                         if ($svc->dataChanged()) {
                             \App\Support\DataFreshness::markChanged((int) $tenant->id);
                             $this->line('   data changed — cached pages flagged for refresh');
+                            $tenantChanged = true;
                         }
                         foreach ($res as $r) if ($r['error']) $failed++;
                     }
                 } catch (\Throwable $e) {
                     $this->error("   failed: " . $e->getMessage());
                     $failed++;
+                }
+
+                // Efficiency step 5: rebuild this client's saved pages once,
+                // now, on the parallel warm queue (instead of the all-day loop).
+                if ($tenantChanged && config('warm.enabled', true) && config('warm.mode', 'after_sync') === 'after_sync') {
+                    try {
+                        $n = \App\Console\Commands\WarmPages::dispatchFor($tenant);
+                        $this->line("   {$n} page(s) queued for rebuild");
+                    } catch (\Throwable $e) {
+                        $this->error('   could not queue page rebuilds: ' . $e->getMessage());
+                    }
                 }
             }
         } finally {

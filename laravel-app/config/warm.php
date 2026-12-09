@@ -26,6 +26,23 @@ return [
 
     'enabled' => (bool) env('BMS_WARM_ENABLED', true),
 
+    /*
+    | Efficiency step 5 — when pages are rebuilt.
+    |
+    |   after_sync  (default) each page of a client is rebuilt once, right
+    |               after a warehouse sync that found new data for that
+    |               client, as jobs on the "warm" queue run by `workers`
+    |               workers in parallel; plus one full rebuild a day
+    |               (00:20 Douala) so date-based filters roll over.
+    |   loop        the old behaviour: bms:warm sweeps every page of every
+    |               client, one after another, all day.
+    |
+    | BMS_WARM_MODE=loop switches back without a deploy of code.
+    */
+    'mode'    => env('BMS_WARM_MODE', 'after_sync'),
+    'queue'   => env('BMS_WARM_QUEUE', 'warm'),
+    'workers' => max(1, min(8, (int) env('BMS_WARM_WORKERS', 2))),
+
     'pages' => [
         ['period' => 'flow', 'label' => 'dashboard',         'module' => 'dashboard',             'controller' => \App\Http\Controllers\DashboardController::class,               'query' => ['period' => 'ytd']],
         ['period' => 'flow', 'label' => 'dashboard-mtd',     'module' => 'dashboard',             'controller' => \App\Http\Controllers\DashboardController::class,               'query' => ['period' => 'mtd']],
@@ -64,5 +81,15 @@ return [
         ['period' => 'as_at', 'label' => 'balance-sheet',     'module' => 'balance_sheet',         'controller' => \App\Http\Controllers\BalanceSheetReviewController::class,      'query' => []],
         ['period' => 'as_at', 'label' => 'ohada-statements',  'module' => 'income_statement',      'controller' => \App\Http\Controllers\OhadaFinancialStatementsController::class,'query' => []],
         ['period' => 'none', 'label' => 'cashflow-forecast', 'module' => 'cashflow_forecast',     'controller' => \App\Http\Controllers\CashflowForecastController::class,        'query' => []],
+        // Added 9 Dec 2026 (efficiency step 5): pages that were computed only
+        // when someone opened them.
+        ['period' => 'none', 'label' => 'tax-dashboard',          'module' => 'tax_dashboard',          'controller' => \App\Http\Controllers\Tax\TaxDashboardController::class,          'query' => []],
+        ['period' => 'none', 'label' => 'income-tax-compliance',  'module' => 'income_tax_compliance',  'controller' => \App\Http\Controllers\Tax\IncomeTaxComplianceController::class,  'query' => []],
+        ['period' => 'flow', 'label' => 'vat-invoice-compliance', 'module' => 'vat_invoice_compliance', 'controller' => \App\Http\Controllers\Tax\VATInvoiceComplianceController::class, 'query' => []],
+        ['period' => 'none', 'label' => 'monthly-tax-return',     'module' => 'monthly_tax_return',     'controller' => \App\Http\Controllers\Tax\MonthlyTaxReturnController::class,     'query' => []],
+        ['period' => 'none', 'label' => 'investment-analysis',    'module' => 'investment_analysis',    'controller' => \App\Http\Controllers\InvestmentAnalysisController::class,        'query' => []],
+        // Business insights (super-admin reports, per client; saved per hour).
+        ['period' => 'none', 'label' => 'business-insights-revenue',   'module' => 'dashboard', 'controller' => \App\Http\Controllers\Admin\BusinessInsightsController::class, 'query' => [], 'action' => 'revenueReport', 'params' => ['tenantId' => '{tenant}']],
+        ['period' => 'none', 'label' => 'business-insights-inventory', 'module' => 'dashboard', 'controller' => \App\Http\Controllers\Admin\BusinessInsightsController::class, 'query' => [], 'action' => 'inventory',     'params' => ['tenantId' => '{tenant}']],
     ],
 ];

@@ -117,6 +117,30 @@ Schedule::command('bms:warm')
     ->withoutOverlapping(30)
     ->runInBackground();
 
+// Efficiency step 5 (warm.mode = after_sync, the default): the sweep above
+// skips itself; instead each warehouse sync that finds new data for a client
+// queues that client's pages once on the "warm" queue, and these workers
+// rebuild them in parallel (BMS_WARM_WORKERS, default 2). Each worker is
+// started every minute if not already running, and exits once the queue is
+// empty, so nothing runs while there is nothing to rebuild.
+$warmAfterSync = fn () => config('warm.enabled', true) && config('warm.mode', 'after_sync') === 'after_sync';
+for ($w = 1; $w <= (int) config('warm.workers', 2); $w++) {
+    Schedule::command('queue:work --queue=' . config('warm.queue', 'warm')
+            . " --stop-when-empty --max-time=840 --timeout=1200 --tries=1 --memory=1536 --name=warm-{$w}")
+        ->everyMinute()
+        ->withoutOverlapping(60)
+        ->runInBackground()
+        ->when($warmAfterSync)
+        ->appendOutputTo(storage_path('logs/warm-queue.log'));
+}
+
+// Once a day, every page of every client, so pages whose figures depend on
+// today's date (month-to-date, as-at) roll over even if no data changed.
+Schedule::command('bms:warm --queue')
+    ->dailyAt('00:20')
+    ->timezone('Africa/Douala')
+    ->when($warmAfterSync);
+
 // Pages viewed after their tenant's data changed (any period the user
 // picked) — listed by App\Support\DataFreshness, recomputed here within a
 // couple of minutes instead of waiting for the next full sweep.
