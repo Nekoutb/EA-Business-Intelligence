@@ -223,6 +223,10 @@ jobs:
             # e.g. gl_quality). Empty = every report on. See deploy/EFFICIENCY.md.
             BMS_SWITCHED_OFF_MODULES=
 
+            # Report reads from the warehouse (off | shadow | on) and the pages
+            # it applies to (default list in config/bi.php). See deploy/EFFICIENCY.md.
+            BMS_WAREHOUSE_READS=off
+
             MAIL_MAILER=$MAIL_DRIVER
             MAILERSEND_API_KEY=$MAILERSEND_KEY
             MAIL_FROM_ADDRESS="no-reply@cm-ea.com"

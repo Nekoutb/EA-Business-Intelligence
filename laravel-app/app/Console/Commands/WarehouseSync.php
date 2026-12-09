@@ -92,12 +92,36 @@ class WarehouseSync extends Command
                             continue;
                         }
 
-                        $svc = new WarehouseSyncService(OdooFactory::fromSource($src), $tenant, $src);
+                        // Always the network client: the sync must never read the warehouse it writes.
+                        $svc = new WarehouseSyncService(OdooFactory::liveFromSource($src), $tenant, $src);
                         $budget = (float) $this->option('seconds');
                         $res = $svc->syncAll($full, function (string $model, array $r) {
                             $this->line(sprintf('   %-20s %8s rows %7.1fs %s',
                                 $model, number_format($r['rows']), $r['seconds'], $r['error'] ?? ''));
                         }, ($this->option('model') ?: null), $budget > 0 ? microtime(true) + $budget : 0.0);
+                        // Efficiency step 4: bring rows written before the
+                        // extended columns up to date (a slice per run), then
+                        // correct open items whose residual changed.
+                        if (config('bi.warehouse_ext_columns', true) && ($this->option('model') ?: null) === null) {
+                            try {
+                                // At least two minutes for the back-fill even
+                                // when the sync used its whole budget.
+                                if ($budget > 0) $svc->setDeadline(microtime(true) + 120);
+                                $bf = $svc->backfillGlColumns();
+                                if ($bf['filled'] > 0 || $bf['remaining'] > 0) {
+                                    $this->line(sprintf('   gl columns back-filled: %s · removed %s · remaining %s',
+                                        number_format($bf['filled']), number_format($bf['removed']), number_format($bf['remaining'])));
+                                }
+                                $oi = $svc->refreshOpenItems();
+                                if ($oi['open'] > 0) {
+                                    $this->line(sprintf('   open items: %s · corrected %s%s', number_format($oi['open']),
+                                        number_format($oi['updated']), $oi['complete'] ? '' : ' (incomplete)'));
+                                }
+                            } catch (\Throwable $e) {
+                                $this->line('   extended columns skipped: ' . $e->getMessage());
+                            }
+                        }
+
                         $fixed = $svc->reconcileLineDates();
                         $this->line("   line dates back-filled: " . number_format($fixed));
 

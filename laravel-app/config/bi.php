@@ -156,6 +156,31 @@ return [
      */
     'warehouse_revenue' => (bool) env('BI_WAREHOUSE_REVENUE', true),
 
+    /**
+     * Efficiency step 4 — the ~40 report services that still read live
+     * from Odoo answer their reads from the warehouse instead
+     * (App\Odoo\WarehouseOdooClient). Per call: what the warehouse cannot
+     * answer exactly (a model, field or operator it does not hold) still
+     * goes to Odoo, so a page is never wrong for lack of a table, only slower.
+     *
+     *   mode  off     every report reads live Odoo (as before)
+     *         shadow  reports still show live Odoo's figures, and every read
+     *                 is also answered by the warehouse and compared; the
+     *                 differences go to storage/logs/warehouse-shadow.log
+     *                 (php artisan bms:warehouse-check). Use it to prove a
+     *                 page before switching it on.
+     *         on      warehouse first, live Odoo for the rest
+     *   pages config/warm.php labels it applies to, slowest first; "*" = all
+     *
+     * Production and staging: off. Dev: on (it has no Odoo keys, so a page
+     * that still needs Odoo shows an error there instead of figures).
+     */
+    'warehouse_reads' => [
+        'mode'  => env('BMS_WAREHOUSE_READS', 'off'),
+        'pages' => array_values(array_filter(array_map('trim', explode(',', (string) env('BMS_WAREHOUSE_READ_PAGES',
+            'billing,treasury,dashboard,dashboard-mtd,dashboard-month,payables,trial-balance,balance-sheet,ohada-statements,receivables'))))),
+    ],
+
     // Sync the extra GL line / account columns the warehouse reads need
     // (partner, residual, due date, company…). false = sync as before.
     'warehouse_ext_columns' => (bool) env('BMS_WAREHOUSE_EXT_COLUMNS', true),

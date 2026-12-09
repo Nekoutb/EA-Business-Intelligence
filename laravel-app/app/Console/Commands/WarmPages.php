@@ -176,6 +176,7 @@ class WarmPages extends Command
             } catch (\Throwable $e) { /* some pages render fine unauthenticated */ }
 
             CacheFreshness::force(true);
+            \App\Support\WarehouseReads::setPage((string) ($page['label'] ?? ''));
             $controller = app((string) $page['controller']);
             $response   = app()->call([$controller, (string) ($page['action'] ?? 'index')]);
 
@@ -194,6 +195,7 @@ class WarmPages extends Command
             return [false, (microtime(true) - $t0) * 1000, mb_substr($e->getMessage(), 0, 120)];
         } finally {
             CacheFreshness::force(false);
+            \App\Support\WarehouseReads::setPage(null);
         }
     }
 

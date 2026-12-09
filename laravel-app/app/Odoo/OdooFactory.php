@@ -18,6 +18,24 @@ final class OdooFactory
      */
     public static function fromSource(DataSource $src, ?string $protocolOverride = null): OdooClient
     {
+        // Efficiency step 4: reports listed in bi.warehouse_reads read from
+        // the local warehouse where it can answer exactly, live Odoo
+        // otherwise (App\Odoo\WarehouseOdooClient). Primary source only:
+        // the warehouse client scopes to its id range.
+        if ($src->isPrimary() && $protocolOverride === null) {
+            $page = \App\Support\WarehouseReads::page();
+            $mode = \App\Support\WarehouseReads::modeFor($page);
+            $tid  = (int) (optional(tenant())->id ?? 0);
+            if ($mode !== 'off' && $tid > 0 && strtolower((string) config_env($src->key('ERP_TYPE'), 'odoo') ?: 'odoo') === 'odoo') {
+                return new WarehouseOdooClient(fn () => self::liveFromSource($src), $tid, $mode, (string) $page);
+            }
+        }
+        return self::liveFromSource($src, $protocolOverride);
+    }
+
+    /** The real network client for a data source. */
+    public static function liveFromSource(DataSource $src, ?string $protocolOverride = null): OdooClient
+    {
         $k = fn (string $base) => $src->key($base);
         // Non-Odoo workspaces (direct ERP database) get a null client so
         // controller-level construction never fails; warehouse-backed pages
