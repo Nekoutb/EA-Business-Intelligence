@@ -1,0 +1,32 @@
+name: Warm errors + MySQL logs probe (server 6, read-only)
+
+# Read-only (approved by Scotty 9 Dec 2026): which pages fail in the
+# background warm job, and binary-log facts. Changes NOTHING.
+on:
+  push:
+    branches:
+      - "claude/project-thread-977p82"
+    paths:
+      - ".github/workflows/warm-errors-probe.yml"
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Look (read-only)
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: 22
+          command_timeout: 10m
+          script: |
+            APP=/var/www/eams/laravel-app
+            echo "== failing pages in warm log"; grep -h '✗' /var/log/bms-warm.log 2>/dev/null | tail -40
+            for f in $APP/storage/logs/warm-metrics.jsonl /tmp/bms-warm-metrics.jsonl; do
+              [ -f "$f" ] && { echo "== $f failures"; tail -n 3000 "$f" | grep '"ok":false' | grep -v '"note":"begin"' | tail -15; }
+            done
+            echo "== laravel errors (last 300 lines with ERROR)"; grep -hE '\.(ERROR|CRITICAL)' $APP/storage/logs/laravel*.log 2>/dev/null | tail -300 | cut -c1-240 | sort | uniq -c | sort -rn | head -15
+            echo "== mysql"; mysql -u root -e "SELECT VERSION(); SHOW VARIABLES WHERE Variable_name IN ('log_bin','binlog_expire_logs_seconds','innodb_buffer_pool_size'); SHOW REPLICAS;" 2>&1
+            mysql -u root -N -e "SHOW BINARY LOGS;" 2>/dev/null | awk '{n++; s+=$2} END {print "binlogs:", n, "GB:", s/1073741824}'
