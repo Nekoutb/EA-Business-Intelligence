@@ -96,6 +96,24 @@ final class BudgetService
     /**
      * Delete a tenant's budget for a year (e.g. user wants to start over).
      */
+    /**
+     * Short fingerprint of everything a tenant has saved in tenant_budgets
+     * (any year): changes on every upload, edit or delete. Reports whose
+     * figures use budgets put it in their cache key, so a budget change lands
+     * on a fresh entry by itself and no other saved report is cleared.
+     */
+    public static function fingerprint(int $tenantId): string
+    {
+        try {
+            $r = TenantBudget::where('tenant_id', $tenantId)
+                ->selectRaw('COUNT(*) AS c, MAX(updated_at) AS u')
+                ->first();
+            return substr(md5(($r->c ?? 0) . '|' . ($r->u ?? '')), 0, 8);
+        } catch (\Throwable $e) {
+            return 'nb';
+        }
+    }
+
     public function delete(int $tenantId, int $year): void
     {
         TenantBudget::where('tenant_id', $tenantId)

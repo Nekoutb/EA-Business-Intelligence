@@ -61,6 +61,26 @@ class SettingsController extends Controller
         'TAX_BP', 'TAX_TEL_FIXE', 'TAX_TEL_MOBILE', 'TAX_EMAIL', 'TAX_FAX',
     ];
 
+    /**
+     * Saved-report groups to clear after these settings changed: null means
+     * every saved report of the client.
+     *
+     * @param  list<string>  $changed
+     * @return list<string>|null
+     */
+    public static function cacheGroupsFor(array $changed): ?array
+    {
+        $groups = [];
+        foreach ($changed as $k) {
+            if (str_starts_with($k, 'TAX_')) {
+                $groups[] = 'tax_return';
+                continue;
+            }
+            return null;
+        }
+        return array_values(array_unique($groups));
+    }
+
     public function show()
     {
         $tenant = $this->requireTenant();
@@ -81,6 +101,7 @@ class SettingsController extends Controller
     {
         $tenant = $this->requireTenant();
 
+        $changed = [];
         foreach (self::FIELDS as $k) {
             if (!$request->has($k)) continue;
             $val = trim((string) $request->input($k));
@@ -91,8 +112,12 @@ class SettingsController extends Controller
             }
 
             $row = TenantSetting::firstOrNew(['tenant_id' => $tenant->id, 'key' => $k]);
+            if ($row->exists && (string) $row->value === $val) {
+                continue;   // unchanged: nothing to save, nothing to recompute
+            }
             $row->value = $val;
             $row->save();
+            $changed[] = $k;
         }
 
         // ── Top-level tenant fields (brand name, ETP) live on the
@@ -144,9 +169,12 @@ class SettingsController extends Controller
 
         $tenant->save();
 
-        // Drop any cached service responses that may have been computed under
-        // the previous (stale) credentials so the next page load refetches.
-        ea_cache_clear();
+        // Clear only what the changed settings feed. Connection, data-source
+        // and budget settings feed every report: clear them all. The tax
+        // declarant header feeds the monthly tax return only. Brand, name
+        // and logo feed no saved report. (bi.targeted_cache_clear off:
+        // every save clears everything, as before.)
+        ea_cache_clear(self::cacheGroupsFor($changed));
 
         return redirect(tenant_url('/settings'))->with('flash', [
             'type' => 'success',

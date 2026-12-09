@@ -106,7 +106,7 @@ class IncomeTaxComplianceController extends Controller
         $row->save();
 
         // Bust the donations cache so the page reflects the new resolution.
-        ea_cache_clear();
+        ea_cache_clear(['donations']);
 
         return back()->with('flash', [
             'type' => 'success',
@@ -143,7 +143,7 @@ class IncomeTaxComplianceController extends Controller
         $row->supporting_doc_path = $path;
         $row->save();
 
-        ea_cache_clear();
+        ea_cache_clear(['donations']);
 
         return back()->with('flash', [
             'type' => 'success',
@@ -235,7 +235,7 @@ class IncomeTaxComplianceController extends Controller
                 ],
             ]);
 
-            ea_cache_clear();
+            ea_cache_clear(['donations']);
 
             if ($request->expectsJson() || $request->ajax()) {
                 return response()->json([
@@ -386,7 +386,7 @@ class IncomeTaxComplianceController extends Controller
             ],
         ]);
 
-        ea_cache_clear();
+        ea_cache_clear(['donations']);
 
         if ($request->expectsJson() || $request->ajax()) {
             return response()->json([

@@ -56,7 +56,7 @@ class ProfitabilityController extends Controller
                 $pType = strtolower((string) $request->query('period', 'ytd'));
                 $pSel  = ['type' => in_array($pType, ['ytd', 'mtd', 'month'], true) ? $pType : 'ytd',
                           'year' => $year, 'month' => (int) $request->query('month', (int) $today->format('n'))];
-                $data = ea_cached("profitability_v5_{$pSel['type']}_{$year}_{$pSel['month']}_" . ($ref ?? 'scan') . '_' . \App\Services\ProductivityOverrides::fingerprint() . (\App\Services\FileCounts::clearanceMode() ? 'c' : ''), function () use ($client, $year, $assumptions, $ref, $pSel) {
+                $data = ea_cached("profitability_v5_{$pSel['type']}_{$year}_{$pSel['month']}_" . ($ref ?? 'scan') . '_' . \App\Services\ProductivityOverrides::fingerprint() . (\App\Services\FileCounts::clearanceMode() ? 'c' : '') . '_a' . ($assumptions ? substr(md5(json_encode($assumptions)), 0, 8) : '0'), function () use ($client, $year, $assumptions, $ref, $pSel) {
                     return (new ProfitabilityService($client, $ref))->analyze($year, $assumptions, null, $pSel);
                 });
             } catch (\Throwable $e) {

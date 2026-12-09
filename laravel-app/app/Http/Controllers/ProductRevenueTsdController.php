@@ -70,7 +70,8 @@ final class ProductRevenueTsdController extends Controller
                 new ProductVolumeService($client),
                 new GLRevenueService($client),
             );
-            $cacheKey = 'prt_v6_' . $tenant->id . '_' . $year . '_' . $periodType . '_' . $monthFilter;
+            $cacheKey = 'prt_v6_' . $tenant->id . '_' . $year . '_' . $periodType . '_' . $monthFilter
+                . '_b' . BudgetService::fingerprint((int) $tenant->id);
             $analysis = ea_cached(
                 $cacheKey,
                 fn() => $svc->analyze($tenant, $year, $today, $periodType, $monthFilter)
@@ -128,12 +129,10 @@ final class ProductRevenueTsdController extends Controller
 
         (new BudgetService())->saveProducts($tenant, $year, $products, (int) optional($request->user())->id);
 
-        // Bust the session cache so the page reflects the new budget
-        // immediately. ea_cache_clear is tenant-scoped — it only drops
-        // this tenant's keys, not other workspaces sharing the session.
-        if (function_exists('ea_cache_clear')) {
-            ea_cache_clear();
-        }
+        // The page's cache key carries the budget fingerprint, so the new
+        // budget shows on the next load without clearing other reports
+        // (bi.targeted_cache_clear off: clears every saved report, as before).
+        ea_cache_clear([]);
 
         return redirect()->to(tenant_url('/product-revenue-tsd?year=' . $year))
             ->with('status', 'Product budget saved for ' . $year . '.');

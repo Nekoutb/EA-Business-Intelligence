@@ -173,6 +173,23 @@ return [
 
     'cache_schema_version' => env('BI_CACHE_SCHEMA_VERSION', 'v1'),
 
+    // Clear only the saved reports an action affects (budget upload/delete,
+    // product budget, settings save, donation categories) instead of every
+    // saved report of the client. Budget-dependent reports carry a budget
+    // fingerprint in their key, so a new budget lands on a fresh entry by
+    // itself. false = the old behaviour: any of those actions wipes all of
+    // the client's saved reports.
+    'targeted_cache_clear' => (bool) env('BMS_TARGETED_CACHE_CLEAR', true),
+
+    // Groups of saved datasets that can be cleared on their own, by cache
+    // key prefix (ea_cache_clear(['group'])).
+    'cache_groups' => [
+        // Partner / line donation categories and supporting documents.
+        'donations'  => ['income_tax_donations'],
+        // Monthly tax return + reconciliation (declarant header from settings).
+        'tax_return' => ['monthly_tax_return_'],
+    ],
+
     // Reports switched off for every client on this site, by module key from
     // config/modules.php (comma-separated, e.g. "gl_quality"). A switched-off
     // report leaves the menu, its pages answer "not activated", the

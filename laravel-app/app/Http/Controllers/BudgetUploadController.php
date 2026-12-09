@@ -80,9 +80,10 @@ class BudgetUploadController extends Controller
             ]);
         }
 
-        // Clear per-tenant P&L caches so the new budget shows up
-        // immediately (vs waiting for the session-scoped cache to lapse).
-        ea_cache_clear();
+        // Reports that use budgets carry the budget fingerprint in their
+        // cache key, so the new budget shows on the next load without
+        // clearing the client's other saved reports.
+        ea_cache_clear([]);
 
         $userId = optional($request->user())->id;
         $budgets->save($tenant, $year, $result['data'], $file->getClientOriginalName(), $userId);
@@ -102,7 +103,7 @@ class BudgetUploadController extends Controller
         $tenant = $this->resolveTenant();
         $year   = (int) $request->input('year');
         $budgets->delete($tenant->id, $year);
-        ea_cache_clear();
+        ea_cache_clear([]);
         return redirect()->to(tenant_url('/budget-upload?year=' . $year))->with('flash', [
             'type' => 'success',
             'msg'  => "Budget for {$year} cleared.",

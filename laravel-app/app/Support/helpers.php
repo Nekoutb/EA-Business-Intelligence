@@ -246,7 +246,7 @@ if (!function_exists('ea_cached')) {
     function ea_cached(string $key, callable $producer)
     {
         $ttl  = (int) config('bi.cache_ttl', 300);
-        $full = ea_cache_prefix() . $key;
+        $full = ea_cache_prefix() . ea_cache_group_token($key) . $key;
 
         // Keep the per-session "last synced" label working for the UI.
         session(['bi_last_sync' => time()]);
@@ -305,17 +305,67 @@ if (!function_exists('ea_data_timestamp')) {
     }
 }
 
+if (!function_exists('ea_cache_group')) {
+    /**
+     * The cache group (config bi.cache_groups) a dataset key belongs to, by
+     * key prefix, or null. A group can be cleared on its own with
+     * ea_cache_clear(['group']) without touching any other saved report.
+     */
+    function ea_cache_group(string $key): ?string
+    {
+        foreach ((array) config('bi.cache_groups', []) as $group => $prefixes) {
+            foreach ((array) $prefixes as $prefix) {
+                if ($prefix !== '' && str_starts_with($key, (string) $prefix)) {
+                    return (string) $group;
+                }
+            }
+        }
+        return null;
+    }
+}
+
+if (!function_exists('ea_cache_group_token')) {
+    /** "{group}{version}:" for a grouped key, '' otherwise (part of the full cache key). */
+    function ea_cache_group_token(string $key): string
+    {
+        $group = ea_cache_group($key);
+        if ($group === null) return '';
+        $tid   = optional(tenant())->id;
+        $scope = $tid ? 't' . $tid : 'g';
+        return $group . (int) ea_cache()->get("ea:cachever:{$scope}:{$group}", 1) . ':';
+    }
+}
+
 if (!function_exists('ea_cache_clear')) {
     /**
-     * Invalidate cache for the active tenant (or the global scope when no
-     * tenant is in context) by bumping that scope's version counter. All
-     * prior keys become unreachable immediately and expire on their own TTL.
-     * O(1), no tags required.
+     * Invalidate saved reports for the active tenant (or the global scope
+     * when no tenant is in context).
+     *
+     *   ea_cache_clear()            every saved report of the tenant: bumps
+     *                               the scope's version counter, O(1).
+     *   ea_cache_clear(['tax_return'])
+     *                               only the reports in those groups
+     *                               (config bi.cache_groups).
+     *   ea_cache_clear([])          nothing: the caller changed data that no
+     *                               saved report depends on.
+     *
+     * Targeted clearing is switched by bi.targeted_cache_clear. Off, every
+     * call clears everything, as before.
      */
-    function ea_cache_clear(): void
+    function ea_cache_clear(?array $groups = null): void
     {
         $tid    = optional(tenant())->id;
         $scope  = $tid ? 't' . $tid : 'g';
+        if ($groups !== null && config('bi.targeted_cache_clear', true)) {
+            foreach (array_unique($groups) as $group) {
+                $gk = "ea:cachever:{$scope}:{$group}";
+                ea_cache()->forever($gk, (int) ea_cache()->get($gk, 1) + 1);
+            }
+            if ($groups !== []) {
+                \Illuminate\Support\Facades\Log::info('ea_cache_clear: groups', ['tenant' => $tid, 'groups' => $groups]);
+            }
+            return;
+        }
         $cvKey  = "ea:cachever:{$scope}";
         $cur    = (int) ea_cache()->get($cvKey, 1);
         // forever() so the counter itself never expires and reset-collides
