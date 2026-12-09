@@ -219,6 +219,10 @@ jobs:
 
             BCRYPT_ROUNDS=12
 
+            # Reports switched off for every client (module keys, comma list,
+            # e.g. gl_quality). Empty = every report on. See deploy/EFFICIENCY.md.
+            BMS_SWITCHED_OFF_MODULES=
+
             MAIL_MAILER=$MAIL_DRIVER
             MAILERSEND_API_KEY=$MAILERSEND_KEY
             MAIL_FROM_ADDRESS="no-reply@cm-ea.com"
