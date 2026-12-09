@@ -34,7 +34,8 @@ class WarmPages extends Command
     protected $signature = 'bms:warm
                             {--tenant= : Only this tenant slug}
                             {--only=   : Only pages whose label contains this string}
-                            {--report  : Print per-tenant/page timing averages from the metrics log}';
+                            {--report  : Print per-tenant/page timing averages from the metrics log}
+                            {--errors  : List the pages that failed in recent sweeps, with the error}';
 
     protected $description = 'Pre-compute every heavy page per tenant so web requests serve cached data (async-data worker)';
 
@@ -42,6 +43,9 @@ class WarmPages extends Command
     {
         if ($this->option('report')) {
             return $this->report();
+        }
+        if ($this->option('errors')) {
+            return $this->errors();
         }
 
         if (!config('warm.enabled', true)) {
@@ -234,6 +238,41 @@ class WarmPages extends Command
             'note'   => $note,
         ], JSON_UNESCAPED_SLASHES);
         @file_put_contents(self::metricsPath(), $line . PHP_EOL, FILE_APPEND | LOCK_EX);
+    }
+
+    /**
+     * Pages that failed in the last 24 hours of sweeps: tenant, page, how
+     * often, and the last error message. Reads only the metrics log.
+     */
+    private function errors(): int
+    {
+        $path = self::metricsPath();
+        if (!is_file($path)) {
+            $this->warn('No metrics yet (' . $path . ').');
+            return self::SUCCESS;
+        }
+        $since = time() - 86400;
+        $fails = [];
+        $fh = fopen($path, 'r');
+        // Only the tail matters; the log grows forever.
+        fseek($fh, max(0, filesize($path) - 8 * 1024 * 1024));
+        while (($line = fgets($fh)) !== false) {
+            $row = json_decode($line, true);
+            if (!is_array($row) || !empty($row['ok']) || strtotime((string) ($row['ts'] ?? '')) < $since) continue;
+            $k = ($row['tenant'] ?? '-') . '|' . ($row['page'] ?? '-');
+            $fails[$k] ??= ['tenant' => $row['tenant'] ?? '-', 'page' => $row['page'] ?? '-', 'n' => 0, 'last' => '', 'note' => ''];
+            $fails[$k]['n']++;
+            $fails[$k]['last'] = substr((string) $row['ts'], 0, 16);
+            $fails[$k]['note'] = (string) ($row['note'] ?? '');
+        }
+        fclose($fh);
+        if ($fails === []) {
+            $this->info('No page failed in the last 24 hours.');
+            return self::SUCCESS;
+        }
+        $this->table(['Tenant', 'Page', 'Failures (24h)', 'Last', 'Last error'],
+            array_map(fn ($r) => [$r['tenant'], $r['page'], $r['n'], $r['last'], $r['note']], array_values($fails)));
+        return self::SUCCESS;
     }
 
     /** Per-tenant/per-page compute-time averages from the metrics log. */
