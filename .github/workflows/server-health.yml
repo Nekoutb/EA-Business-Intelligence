@@ -2,12 +2,14 @@ name: Server health snapshot (server 6, read-only)
 
 # Read-only: CPU, memory, swap, disk, MySQL size, containers and the
 # heaviest processes on the production server. Changes NOTHING.
-# Start it by pushing a tag named server-health-<anything>.
+# Runs when this branch is pushed.
 
 on:
   push:
-    tags:
-      - "server-health-*"
+    branches:
+      - "claude/project-thread-y513s7"
+    paths:
+      - ".github/workflows/server-health.yml"
 
 jobs:
   health:
