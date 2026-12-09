@@ -204,7 +204,9 @@ final class DataFreshness
         // calculated in the request instead of showing a waiting page.
         if (!config('bi.defer_slow_pages', false)) return false;
         if ($cost < self::SLOW_MS) return false;
-        self::enqueue((int) $tid, $page[0], $page[1]);
+        // The refresh list is full: answering "preparing" would promise a
+        // calculation nobody will do. Calculate it now instead.
+        if (!self::enqueue((int) $tid, $page[0], $page[1])) return false;
         self::$deferred = ['label' => $page[0], 'query' => $page[1], 'cost_ms' => $cost];
         return true;
     }
@@ -234,7 +236,20 @@ final class DataFreshness
                 }
                 return true;
             }
-            if (count($q) >= self::QUEUE_CAP) return false;
+            if (count($q) >= self::QUEUE_CAP) {
+                // Full. A page someone is waiting for takes the place of the
+                // newest background item (months prepared ahead, 6-hourly
+                // refresh) that has not started; background items just wait
+                // for the next round.
+                if ($background) return false;
+                $evict = null;
+                foreach ($q as $k => $item) {
+                    if (empty($item['bg']) || $item['started'] !== null) continue;
+                    if ($evict === null || $item['at'] > $q[$evict]['at']) $evict = $k;
+                }
+                if ($evict === null) return false;
+                unset($q[$evict]);
+            }
             $q[$key] = ['key' => $key, 'tenant_id' => $tenantId, 'label' => $label,
                         'query' => $query, 'at' => time(), 'started' => null, 'bg' => $background];
             Cache::forever(self::QUEUE, $q);
