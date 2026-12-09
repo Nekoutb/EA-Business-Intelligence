@@ -29,18 +29,26 @@ class WarehouseSync extends Command
                             {--model=  : Only this Odoo model (res.partner, account.account, account.move, account.move.line)}
                             {--seconds=0 : Stop cleanly after N seconds (0 = no limit); resumes next run}
                             {--reconcile : Also re-check GL line state/existence for the current year}
-                            {--year= : Year for --reconcile (default: current)}';
+                            {--year= : Year for --reconcile (default: current)}
+                            {--scheduled : Run only when the sync interval setting says it is due}';
 
     protected $description = 'Copy Odoo facts into the local warehouse tables (P2)';
 
     public function handle(): int
     {
+        // Efficiency step 7: the scheduler starts this every 15 minutes; the
+        // interval setting (hourly by default) decides whether it runs.
+        if ($this->option('scheduled') && !\App\Support\SyncSchedule::isDue()) {
+            return self::SUCCESS;
+        }
+
         $lock = Cache::lock('bms:warehouse-sync:lock', 7200);
         if (!$lock->get()) {
             $this->warn('A warehouse sync is already running — skipped.');
             return self::SUCCESS;
         }
 
+        if ($this->option('scheduled')) \App\Support\SyncSchedule::markStarted();
         @ini_set('memory_limit', '1536M');
         $full = (bool) $this->option('full');
         $only = trim((string) $this->option('tenant'));

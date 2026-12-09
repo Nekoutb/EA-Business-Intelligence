@@ -181,6 +181,14 @@ return [
             'billing,treasury,dashboard,dashboard-mtd,dashboard-month,payables,trial-balance,balance-sheet,ohada-statements,receivables'))))),
     ],
 
+    // Efficiency step 7: how often the warehouse sync runs (15min | hourly |
+    // daily, at daily_at Douala time). The super-admin page
+    // /admin/settings/sync overrides it without a deploy.
+    'warehouse_sync' => [
+        'interval' => env('BMS_WAREHOUSE_SYNC_INTERVAL', 'hourly'),
+        'daily_at' => env('BMS_WAREHOUSE_SYNC_DAILY_AT', '02:00'),
+    ],
+
     // Sync the extra GL line / account columns the warehouse reads need
     // (partner, residual, due date, company…). false = sync as before.
     'warehouse_ext_columns' => (bool) env('BMS_WAREHOUSE_EXT_COLUMNS', true),

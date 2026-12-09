@@ -84,7 +84,9 @@ Schedule::command('reports:send-offenders')
 // so a run only carries what changed. Every 15 minutes, offset from the
 // page warmer so the two never compete for the same minute, and given a
 // 10-minute budget after which it stops cleanly and resumes next tick.
-Schedule::command('bms:warehouse-sync --seconds=600')
+// Efficiency step 7: started every 15 minutes, runs only when due under the
+// interval setting (hourly by default; /admin/settings/sync).
+Schedule::command('bms:warehouse-sync --seconds=600 --scheduled')
     ->cron('7,22,37,52 * * * *')
     ->withoutOverlapping(30)
     ->runInBackground();

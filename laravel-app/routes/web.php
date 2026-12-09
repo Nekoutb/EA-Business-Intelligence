@@ -1269,6 +1269,9 @@ Route::prefix('admin')->group(function () {
         // Platform-wide AI provider configuration (super-admin only).
         Route::get('/settings/ai',  [AdminAiSettingsController::class, 'show']);
         Route::post('/settings/ai', [AdminAiSettingsController::class, 'save']);
+        // How often the warehouse sync runs (efficiency step 7).
+        Route::get('/settings/sync',  [\App\Http\Controllers\Admin\SyncSettingsController::class, 'show']);
+        Route::post('/settings/sync', [\App\Http\Controllers\Admin\SyncSettingsController::class, 'save']);
 
         /*
          * ── DIAGNOSTIC: Treasury disbursements probe ──────────────────────
