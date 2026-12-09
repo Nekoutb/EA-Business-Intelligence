@@ -137,6 +137,11 @@ REDIS_PREFIX=bms_${ENV_NAME}_"
 fi
 
 # ---------------------------------------------------------------- .env
+# Reports switched off on this site (config/bi.php switched_off_modules).
+# Dev: GL Quality (the slowest page, ~9 min a run) is off, to measure the
+# effect before deciding for staging and production. Staging: nothing off.
+SWITCHED_OFF=""
+[ "$ENV_NAME" = "dev" ] && SWITCHED_OFF="gl_quality"
 # Rewritten on every deploy, so the neutral settings (mail to the log, no
 # warm worker) can never drift. Only APP_KEY and the DB password carry over.
 say ".env (mail to log, no background jobs)"
@@ -169,6 +174,7 @@ QUEUE_CONNECTION=database
 BCRYPT_ROUNDS=12
 BI_AUTH_FALLBACK_ENABLED=false
 BMS_WARM_ENABLED=false
+BMS_SWITCHED_OFF_MODULES=$SWITCHED_OFF
 
 MAIL_MAILER=log
 MAIL_FROM_ADDRESS="no-reply@cm-ea.com"

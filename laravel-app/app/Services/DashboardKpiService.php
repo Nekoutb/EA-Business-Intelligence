@@ -345,6 +345,10 @@ final class DashboardKpiService
                  'sub' => 'Overall reconciliation + quality score',
                  'unit' => 'pct', 'variant' => 'standard',
                  'drill' => tenant_url('/general-ledger-quality')];
+        // GL Quality switched off for this site: skip its (very slow) analysis.
+        if (in_array('gl_quality', (array) config('bi.switched_off_modules', []), true)) {
+            return $base + ['value' => 0, 'value_fmt' => '—', 'pending' => false];
+        }
         try {
             $gl = (new GLQualityService($this->odoo))->analyze($today);
             // GLQualityService returns an overall score under several possible

@@ -122,6 +122,11 @@ class Tenant extends Model
      */
     public function moduleEnabled(string $key): bool
     {
+        // Switched off for the whole site (config/bi.php), whatever the
+        // tenant's own setting says.
+        if (in_array($key, (array) config('bi.switched_off_modules', []), true)) {
+            return false;
+        }
         return (bool) $this->modules()
             ->where('module_key', $key)
             ->where('enabled', true)

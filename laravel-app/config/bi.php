@@ -172,4 +172,14 @@ return [
     'defer_slow_pages' => (bool) env('BMS_DEFER_SLOW_PAGES', false),
 
     'cache_schema_version' => env('BI_CACHE_SCHEMA_VERSION', 'v1'),
+
+    // Reports switched off for every client on this site, by module key from
+    // config/modules.php (comma-separated, e.g. "gl_quality"). A switched-off
+    // report leaves the menu, its pages answer "not activated", the
+    // background jobs (bms:warm, bms:prepare, bms:refresh-stale) skip it and
+    // the dashboard does not compute its KPI. Empty (the default, and what
+    // production and staging use): nothing is switched off. Dev sets it in
+    // deploy/server/bms-env.sh. Remove the value to switch a report back on.
+    'switched_off_modules' => array_values(array_filter(array_map('trim',
+        explode(',', (string) env('BMS_SWITCHED_OFF_MODULES', ''))))),
 ];
