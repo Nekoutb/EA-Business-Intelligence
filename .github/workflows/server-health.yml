@@ -1,0 +1,42 @@
+name: Server health snapshot (server 6, read-only)
+
+# Read-only: CPU, memory, swap, disk, MySQL size, containers and the
+# heaviest processes on the production server. Changes NOTHING.
+# Start it by pushing a tag named server-health-<anything>.
+
+on:
+  push:
+    tags:
+      - "server-health-*"
+
+jobs:
+  health:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Look (read-only)
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: 22
+          command_timeout: 10m
+          script: |
+            echo "== time / uptime"; date -u; uptime
+            echo "== cpu"; nproc; lscpu | grep -E 'Model name|^CPU\(s\)' | head -3
+            echo "== memory"; free -m
+            echo "== swap"; swapon --show || echo "no swap"
+            echo "== pressure"; for r in cpu memory io; do echo "$r: $(head -1 /proc/pressure/$r 2>/dev/null)"; done
+            echo "== vmstat 5s x 12"; vmstat -w 5 12
+            echo "== disk"; df -h -x tmpfs -x devtmpfs -x overlay -x squashfs
+            echo "== big folders"; du -sh /var/lib/mysql /var/www /srv /var/log 2>/dev/null
+            echo "== docker"; docker stats --no-stream --format '{{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}' 2>/dev/null
+            echo "== memory by program (MB)"; ps -eo rss=,comm= | awk '{m[$2]+=$1; n[$2]++} END {for (c in m) printf "%7.0f MB  %3d x %s\n", m[c]/1024, n[c], c}' | sort -rn | head -20
+            echo "== top by cpu"; ps -eo pid,pcpu,pmem,etime,user,comm --sort=-pcpu | head -15
+            echo "== memory by service"; systemd-cgtop -b -n 2 -d 3 --depth=3 -m 2>/dev/null | tail -30
+            echo "== oom kills 30d"; journalctl -k --since "30 days ago" --no-pager 2>/dev/null | grep -iE 'out of memory|oom-kill' | tail -15 || true
+            echo "== mysql schemas"; mysql -u root -N -e "SELECT table_schema, ROUND(SUM(data_length+index_length)/1048576) mb FROM information_schema.tables GROUP BY table_schema ORDER BY mb DESC;"
+            mysql -u root -e "SELECT table_name, table_rows, ROUND((data_length+index_length)/1048576) mb FROM information_schema.tables WHERE table_schema='eams_app' ORDER BY data_length+index_length DESC LIMIT 12;"
+            mysql -u root -e "SHOW GLOBAL STATUS WHERE Variable_name IN ('Uptime','Threads_connected','Max_used_connections','Slow_queries','Innodb_buffer_pool_reads','Innodb_buffer_pool_read_requests'); SHOW VARIABLES WHERE Variable_name IN ('innodb_buffer_pool_size','max_connections');"
+            echo "== workers"; echo "apache=$(pgrep -c apache2) artisan=$(pgrep -fc artisan)"
+            echo "== bms warm log"; grep -h 'Sweep done' /var/log/bms-warm.log 2>/dev/null | tail -10
