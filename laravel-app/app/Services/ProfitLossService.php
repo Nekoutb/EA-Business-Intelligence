@@ -295,6 +295,239 @@ final class ProfitLossService
         ];
     }
 
+    /**
+     * Full-year P&L statement, month by month, for the statement table.
+     *
+     * Lines (SYSCOHADA code prefixes):
+     *   revenue      class 7 except 77 (financial income) and 79 (reversals)
+     *   direct       60
+     *   opex         61–66, shown as the top accounts plus "Other"
+     *   interest     67 expense net of 77 income
+     *   da           68
+     *   tax          89
+     * 69 and HAO (81–88) stay out, as on the rest of the P&L.
+     *
+     * Every amount is a positive magnitude (revenue as earned, costs as
+     * spent), so the view can add and subtract without sign juggling.
+     *
+     * @return array{year:int, thru:int, days:int, dim:int, currency:string,
+     *               months:array, opex_lines:array, accounts:array, budget:?array}
+     */
+    public function statement(int $year, ?\DateTimeImmutable $today = null, ?array $budget = null): array
+    {
+        $today = $today ?? new \DateTimeImmutable('today');
+        $isCur = $year === (int) $today->format('Y');
+        $thru  = $isCur ? (int) $today->format('n') : ($year < (int) $today->format('Y') ? 12 : 0);
+
+        $accounts = $this->statementAccounts();
+        $lineOf = []; $nameOf = [];
+        foreach ($accounts as $a) {
+            $code = (string) ($a['code'] ?? '');
+            $line = $this->statementLine($code);
+            if ($line === null) continue;
+            $lineOf[(int) $a['id']] = $line;
+            $nameOf[(int) $a['id']] = trim($code . ' ' . (string) ($a['name'] ?? ''));
+        }
+
+        // [month][account] => debit - credit
+        $bal = $this->monthlyBalances($year, array_keys($lineOf));
+
+        $months = []; $opexTotals = [];
+        for ($m = 1; $m <= 12; $m++) {
+            $row = ['revenue' => 0.0, 'direct' => 0.0, 'opex' => 0.0, 'fin_exp' => 0.0, 'fin_inc' => 0.0, 'da' => 0.0, 'tax' => 0.0, 'opex_acc' => []];
+            foreach ($bal[$m] ?? [] as $aid => $b) {
+                $line = $lineOf[$aid] ?? null;
+                if ($line === null) continue;
+                $v = in_array($line, ['revenue', 'fin_inc'], true) ? -$b : $b;
+                $row[$line] += $v;
+                if ($line === 'opex') {
+                    $row['opex_acc'][$aid] = ($row['opex_acc'][$aid] ?? 0) + $v;
+                    $opexTotals[$aid] = ($opexTotals[$aid] ?? 0) + $v;
+                }
+            }
+            $months[$m] = $row;
+        }
+
+        // Top opex accounts over the year; the rest roll into "Other".
+        arsort($opexTotals);
+        $top = array_slice(array_keys($opexTotals), 0, 6);
+        $rest = array_values(array_diff(array_keys($lineOf), $top));
+        $restOpex = array_values(array_filter($rest, fn ($a) => ($lineOf[$a] ?? '') === 'opex'));
+        $opexLines = [];
+        foreach ($top as $aid) $opexLines[] = ['label' => $nameOf[$aid] ?? ('Account ' . $aid), 'accounts' => [$aid]];
+        if ($restOpex !== []) $opexLines[] = ['label' => 'Other operating expenses', 'accounts' => $restOpex];
+
+        $out = [];
+        for ($m = 1; $m <= 12; $m++) {
+            $r = $months[$m];
+            $sub = [];
+            foreach ($opexLines as $i => $ol) {
+                $s = 0.0;
+                foreach ($ol['accounts'] as $aid) $s += $r['opex_acc'][$aid] ?? 0;
+                $sub[$i] = round($s, 2);
+            }
+            $out[$m] = [
+                'r' => round($r['revenue'], 2), 'c' => round($r['direct'], 2), 'sub' => $sub,
+                'int' => round($r['fin_exp'] - $r['fin_inc'], 2), 'da' => round($r['da'], 2), 'tx' => round($r['tax'], 2),
+            ];
+        }
+
+        // Account ids per line, for the hover drill-down.
+        $acc = ['r' => [], 'c' => [], 'int' => [], 'da' => [], 'tx' => [], 'o' => []];
+        $map = ['revenue' => 'r', 'direct' => 'c', 'fin_exp' => 'int', 'fin_inc' => 'int', 'da' => 'da', 'tax' => 'tx', 'opex' => 'o'];
+        foreach ($lineOf as $aid => $line) $acc[$map[$line]][] = $aid;
+
+        return [
+            'year'       => $year,
+            'thru'       => $thru,
+            'days'       => $isCur ? (int) $today->format('j') : 0,
+            'dim'        => $isCur ? (int) $today->format('t') : 0,
+            'currency'   => $this->detectCurrency(),
+            'months'     => $out,
+            'opex_lines' => array_map(fn ($l) => ['label' => $l['label'], 'accounts' => $l['accounts']], $opexLines),
+            'accounts'   => $acc,
+            'budget'     => $this->normaliseBudget($budget),
+        ];
+    }
+
+    /**
+     * Largest posted journal lines on the given accounts in a window, enough
+     * to cover 85% of the window's amount (capped at 10 lines).
+     */
+    public function topTransactions(array $accountIds, string $from, string $to, bool $creditSide): array
+    {
+        $accountIds = array_values(array_filter(array_map('intval', $accountIds)));
+        if ($accountIds === []) return ['lines' => [], 'total' => 0.0, 'more' => 0];
+
+        $domain = [
+            ['parent_state', '=', 'posted'],
+            ['date', '>=', $from], ['date', '<=', $to],
+            ['account_id', 'in', $accountIds],
+        ];
+        $rows = $this->odoo->searchRead('account.move.line', $domain,
+            ['date', 'move_name', 'name', 'partner_id', 'balance'],
+            ['order' => $creditSide ? 'balance asc' : 'balance desc', 'limit' => 200]);
+
+        $total = 0.0;
+        $agg = $this->odoo->callModel('account.move.line', 'read_group', [
+            'domain' => $domain, 'fields' => ['balance:sum'], 'groupby' => [], 'lazy' => false,
+        ]);
+        $total = (float) ($agg[0]['balance'] ?? 0);
+        if ($creditSide) $total = -$total;
+
+        $lines = []; $cum = 0.0; $count = 0;
+        foreach ($rows as $r) {
+            $amt = (float) ($r['balance'] ?? 0) * ($creditSide ? -1 : 1);
+            if ($amt <= 0) continue;
+            $count++;
+            if ($total > 0 && $cum >= 0.85 * $total) continue;
+            if (count($lines) >= 10) continue;
+            $cum += $amt;
+            $partner = is_array($r['partner_id'] ?? null) ? (string) ($r['partner_id'][1] ?? '') : '';
+            $label = trim((string) ($r['name'] ?? ''));
+            $lines[] = [
+                'date'    => (string) ($r['date'] ?? ''),
+                'ref'     => (string) ($r['move_name'] ?? ''),
+                'who'     => $partner !== '' ? $partner : $label,
+                'what'    => $partner !== '' ? $label : '',
+                'amount'  => round($amt, 2),
+                'cum_pct' => $total > 0 ? round($cum / $total * 100, 1) : null,
+            ];
+        }
+        return ['lines' => $lines, 'total' => round($total, 2), 'more' => max(0, $count - count($lines)), 'reached' => $total > 0 && $cum >= 0.85 * $total];
+    }
+
+    private function statementLine(string $code): ?string
+    {
+        if ($code === '') return null;
+        if (str_starts_with($code, '77')) return 'fin_inc';
+        if (str_starts_with($code, '79')) return null;
+        if (str_starts_with($code, '7'))  return 'revenue';
+        if (str_starts_with($code, '60')) return 'direct';
+        if (str_starts_with($code, '67')) return 'fin_exp';
+        if (str_starts_with($code, '68')) return 'da';
+        if (str_starts_with($code, '69')) return null;
+        if (str_starts_with($code, '6'))  return 'opex';
+        if (str_starts_with($code, '89')) return 'tax';
+        return null;
+    }
+
+    private function statementAccounts(): array
+    {
+        if (($whT = $this->whTenantId()) !== null) {
+            try {
+                $rows = ea_tdb()->table('wh_dim_account')->where('tenant_id', $whT)
+                    ->where(function ($q) { foreach (['6', '7', '89'] as $p) $q->orWhere('code', 'like', $p . '%'); })
+                    ->get(['odoo_id', 'code', 'name'])
+                    ->map(fn ($r) => ['id' => (int) $r->odoo_id, 'code' => (string) $r->code, 'name' => (string) ($r->name ?? '')])
+                    ->all();
+                if ($rows !== []) return $rows;
+            } catch (\Throwable $e) { /* fall through */ }
+        }
+        return $this->odoo->searchRead('account.account',
+            ['|', '|', ['code', '=like', '6%'], ['code', '=like', '7%'], ['code', '=like', '89%']],
+            ['id', 'code', 'name'], []);
+    }
+
+    /** @return array<int, array<int, float>> month => account id => debit - credit */
+    private function monthlyBalances(int $year, array $accountIds): array
+    {
+        $out = [];
+        if ($accountIds === []) return $out;
+        if (($whT = $this->whTenantId()) !== null) {
+            try {
+                $rows = ea_tdb()->table('wh_fact_gl_line')
+                    ->where('tenant_id', $whT)->where('parent_state', 'posted')
+                    ->whereBetween('gl_date', [$year . '-01-01', $year . '-12-31'])
+                    ->whereIn('account_odoo_id', $accountIds)
+                    ->selectRaw('account_odoo_id AS aid, MONTH(gl_date) AS m, SUM(debit) - SUM(credit) AS bal')
+                    ->groupBy('account_odoo_id', 'm')->get();
+                foreach ($rows as $r) $out[(int) $r->m][(int) $r->aid] = (float) $r->bal;
+                if ($out !== []) return $out;
+            } catch (\Throwable $e) { $out = []; }
+        }
+        // One server-side read_group per month: avoids parsing Odoo's
+        // locale-dependent "date:month" group labels.
+        for ($m = 1; $m <= 12; $m++) {
+            $from = sprintf('%04d-%02d-01', $year, $m);
+            $to   = (new \DateTimeImmutable($from))->modify('last day of this month')->format('Y-m-d');
+            $rows = $this->odoo->callModel('account.move.line', 'read_group', [
+                'domain'  => [['parent_state', '=', 'posted'], ['date', '>=', $from], ['date', '<=', $to], ['account_id', 'in', $accountIds]],
+                'fields'  => ['account_id', 'balance:sum'],
+                'groupby' => ['account_id'],
+                'lazy'    => false,
+            ]);
+            foreach ($rows as $r) {
+                if (!is_array($r['account_id'] ?? null)) continue;
+                $out[$m][(int) $r['account_id'][0]] = (float) ($r['balance'] ?? 0);
+            }
+        }
+        return $out;
+    }
+
+    /**
+     * Budget lines as positive magnitudes per month, or null without one.
+     * Uploaded budgets may carry costs as negatives (the forecast's sign
+     * convention) or positives; costs are taken as absolute values. Net
+     * financial result is income − expense, so interest cost = −net.
+     */
+    private function normaliseBudget(?array $b): ?array
+    {
+        if ($b === null) return null;
+        $out = [];
+        for ($m = 1; $m <= 12; $m++) {
+            $out[$m] = [
+                'r'   => abs((float) ($b['revenue'][$m] ?? 0)),
+                'c'   => abs((float) ($b['direct_costs'][$m] ?? 0)),
+                'o'   => abs((float) ($b['opex'][$m] ?? 0)),
+                'int' => -((float) ($b['net_financial'][$m] ?? 0)),
+                'da'  => abs((float) ($b['depreciation'][$m] ?? 0)),
+                'tx'  => abs((float) ($b['income_tax'][$m] ?? 0)),
+            ];
+        }
+        return $out;
+    }
+
     private function emptyResult(): array
     {
         $zero = [

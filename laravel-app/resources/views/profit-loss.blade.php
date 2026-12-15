@@ -232,39 +232,227 @@
             <x-kpi title="OpEx"         :value="ea_money_short((float)($cur['opex'] ?? 0), $ccy)" color="slate"/>
         </div>
 
-        <div class="bg-white rounded-xl border border-slate-200 p-5 shadow-sm">
-            <h2 class="text-sm font-semibold text-slate-900 mb-3">P&amp;L waterfall</h2>
-            <div class="h-72"><canvas id="plWaterfall"></canvas></div>
+        {{-- ====== P&L statement: 12 months, compare 2 months, actual vs budget ======
+             Inline on purpose (the host can't compile a new partial at runtime). --}}
+        @if ($stmtError ?? null)
+            <div class="bg-warm-50 border border-warm-200 text-[#7a5a1a] rounded-xl p-4 text-sm">{{ $stmtError }}</div>
+        @elseif (!empty($stmt))
+        <div class="bg-white rounded-xl border border-[#e8e4de] p-5 shadow-sm">
+            <div class="flex items-center gap-2 flex-wrap mb-3 text-[12px]">
+                <h2 class="text-sm font-semibold text-[#1e3d44] mr-2">Profit &amp; loss statement · {{ $stmt['year'] }}</h2>
+                <label class="text-[#7c7466]" for="plsView">View</label>
+                <select id="plsView" class="border border-[#e8e4de] rounded px-2 py-1 text-[12px]">
+                    <option value="all">12 months</option>
+                    <option value="cmp">Compare 2 months</option>
+                    <option value="bud">Actual vs budget</option>
+                </select>
+                <span id="plsCtl" class="inline-flex items-center gap-2">
+                    <select id="plsA" class="border border-[#e8e4de] rounded px-2 py-1 text-[12px]"></select>
+                    <span id="plsVs" class="text-[#7c7466]">vs</span>
+                    <select id="plsB" class="border border-[#e8e4de] rounded px-2 py-1 text-[12px]"></select>
+                    <select id="plsBasis" class="border border-[#e8e4de] rounded px-2 py-1 text-[12px]"></select>
+                </span>
+                <span class="ml-auto inline-flex items-center gap-1 bg-[#eef4f5] text-[#1e3d44] rounded px-2.5 py-1 text-[11px] font-semibold">
+                    Figures in millions of {{ $stmt['currency'] }}
+                </span>
+            </div>
+            <div id="plsWrap" class="relative">
+                <div class="overflow-x-auto"><table id="plsTable" class="pls w-full"></table></div>
+                <div id="plsTip" class="pls-tip"></div>
+            </div>
+            <p id="plsNote" class="text-[11px] text-[#7c7466] mt-3"></p>
         </div>
 
         @push('scripts')
+        <style>
+            .pls{border-collapse:collapse;font-size:12px}
+            .pls td,.pls th{padding:5px 8px;border-bottom:1px solid #f1ede5;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+            .pls th{font-weight:600;color:#7c7466;font-size:11px;background:#faf8f4}
+            .pls td:first-child,.pls th:first-child{text-align:left;position:sticky;left:0;background:#fff}
+            .pls th:first-child{background:#faf8f4}
+            .pls tr.tot td{font-weight:700;background:#f5f2ec;color:#1e3d44}
+            .pls tr.mg td{color:#7c7466;font-size:11px;font-style:italic}
+            .pls tr.sub td:first-child{padding-left:24px;color:#5a6a70}
+            .pls td[data-k]{cursor:help}
+            .pls td[data-k]:hover{background:#eef4f5}
+            .pls .up{color:#2f7d4f}.pls .dn{color:#b4432f}
+            .pls-tip{position:absolute;display:none;z-index:30;background:#fff;border:1px solid #d8d2c6;border-radius:8px;padding:8px 10px;font-size:11px;min-width:300px;max-width:440px;box-shadow:0 6px 20px rgba(0,0,0,.10);pointer-events:none}
+            .pls-tip table{width:100%;border-collapse:collapse}.pls-tip td{padding:2px 4px;vertical-align:top}
+        </style>
         <script>
-        (function(){
-            const c = @json($cur);
-            const items = [
-                ['Revenue',      +c.revenue      || 0, '#6366f1'],
-                ['– COGS',       -(+c.cogs       || 0), '#f87171'],
-                ['Gross Profit', +c.gross_profit || 0, '#10b981'],
-                ['– OpEx',       -(+c.opex       || 0), '#fb923c'],
-                ['EBITDA',       +c.ebitda       || 0, '#6366f1'],
-                ['– D&A',        -(+(c.d_and_a ?? c.depreciation) || 0), '#f87171'],
-                ['EBIT',         +c.ebit         || 0, '#f59e0b'],
-                ['– Tax/Int',    -((+c.tax || 0)+(+c.interest || 0)), '#f87171'],
-                ['Net Profit',   +c.net_profit   || 0, (+c.net_profit||0)>=0 ? '#10b981' : '#ef4444'],
-            ];
-            new Chart(document.getElementById('plWaterfall'), {
-                type:'bar',
-                data:{ labels:items.map(i=>i[0]),
-                       datasets:[{ data:items.map(i=>i[1]), backgroundColor:items.map(i=>i[2]), borderRadius:4 }]},
-                options:{responsive:true,maintainAspectRatio:false,
-                    plugins:{legend:{display:false}, tooltip:{backgroundColor:'#0f172a'}},
-                    scales:{x:{grid:{display:false},ticks:{font:{size:10}}},
-                            y:{grid:{color:'#f1f5f9'},ticks:{font:{size:10},
-                                callback:v=>{v=Math.abs(v);return v>=1e6?(v/1e6).toFixed(1)+'M':v>=1e3?(v/1e3).toFixed(0)+'K':v}}}}}
+        (function () {
+            const S = @json($stmt);
+            const DRILL = @json(tenant_url('/profit-loss'));
+            const M = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+            const Y = S.year, THRU = S.thru, DAYS = S.days, DIM = S.dim;
+            const OL = S.opex_lines || [];
+            const $ = id => document.getElementById(id);
+            const KEYS = ['r','c','g','o','tc','e','int','da','nonop','pbt','tx','ni'];
+
+            const fin = (r, c, sub, int, da, tx, oTot) => {
+                const o = oTot !== undefined ? oTot : sub.reduce((a, b) => a + (b || 0), 0);
+                const g = r - c, e = g - o, pbt = e - int - da;
+                return { r, c, g, o, tc: c + o, sub, e, int, da, nonop: int + da, pbt, tx, ni: pbt - tx };
+            };
+            const act = {};
+            for (let m = 1; m <= 12; m++) {
+                const d = S.months[m] || S.months[String(m)] || {};
+                act[m] = fin(+d.r || 0, +d.c || 0, (d.sub || []).map(Number), +d.int || 0, +d.da || 0, +d.tx || 0);
+            }
+            const B = S.budget;
+            const bud = {};
+            if (B) for (let m = 1; m <= 12; m++) {
+                const d = B[m] || B[String(m)] || {};
+                bud[m] = fin(+d.r || 0, +d.c || 0, OL.map(() => null), +d.int || 0, +d.da || 0, +d.tx || 0, +d.o || 0);
+            }
+            const sum = arr => {
+                const o = {}; KEYS.forEach(k => o[k] = arr.reduce((t, d) => t + d[k], 0));
+                o.sub = OL.map((_, j) => arr.some(d => d.sub[j] === null) ? null : arr.reduce((t, d) => t + d.sub[j], 0));
+                return o;
+            };
+            const scale = (d, s) => { const o = {}; KEYS.forEach(k => o[k] = d[k] * s); o.sub = d.sub.map(x => x === null ? null : x * s); return o; };
+            const rng = (a, b) => { const r = []; for (let i = a; i <= b; i++) r.push(i); return r; };
+            const ytdA = m => sum(rng(1, m).map(i => act[i]));
+            const budPer = (m, y) => {
+                const pr = (m === THRU && DIM > 0) ? scale(bud[m], DAYS / DIM) : bud[m];
+                return y ? sum(rng(1, m - 1).map(i => bud[i]).concat([pr])) : pr;
+            };
+
+            const last = THRU || 12;
+            for (let m = 1; m <= 12; m++) {
+                $('plsA').add(new Option(M[m-1] + ' ' + Y, m));
+                $('plsB').add(new Option(M[m-1] + ' ' + Y, m));
+            }
+            $('plsA').value = last; $('plsB').value = Math.max(1, last - 1);
+            if (!B) $('plsView').querySelector('option[value="bud"]').textContent = 'Actual vs budget (no budget uploaded)';
+
+            const mn = v => (v === null || v === undefined) ? '–' : (v / 1e6).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+            const pct = (a, b) => b ? (a / b * 100).toFixed(1) + '%' : '–';
+            const pad = n => String(n).padStart(2, '0');
+            const monthEnd = m => new Date(Y, m, 0).getDate();
+            const rangeOf = (m, ytd) => {
+                const endDay = (m === THRU && DAYS) ? DAYS : monthEnd(m);
+                return [ytd ? Y + '-01-01' : Y + '-' + pad(m) + '-01', Y + '-' + pad(m) + '-' + pad(endDay)];
+            };
+
+            let open = true, lastView = '';
+            function render() {
+                const v = $('plsView').value;
+                if (v !== lastView) {
+                    const bs = $('plsBasis'); bs.innerHTML = '';
+                    (v === 'bud' ? [['m','Month to date'],['y','Year to date']] : [['m','Month only'],['y','Year to date']])
+                        .forEach(o => bs.add(new Option(o[1], o[0])));
+                    lastView = v;
+                }
+                $('plsCtl').style.visibility = v === 'all' ? 'hidden' : 'visible';
+                $('plsB').style.display = v === 'cmp' ? '' : 'none';
+                $('plsVs').style.display = v === 'cmp' ? '' : 'none';
+                const y = $('plsBasis').value === 'y', a = +$('plsA').value;
+                const cmp = v !== 'all' && !(v === 'bud' && !B);
+                let cols, va = null, vb = null;
+                if (v === 'cmp') {
+                    const b = +$('plsB').value;
+                    va = y ? ytdA(a) : act[a]; vb = y ? ytdA(b) : act[b];
+                    cols = [{ h: (y ? 'YTD to ' : '') + M[a-1], d: va, m: a, y }, { h: (y ? 'YTD to ' : '') + M[b-1], d: vb, m: b, y }];
+                } else if (v === 'bud') {
+                    va = y ? ytdA(a) : act[a];
+                    const lab = (y ? 'YTD to ' : (a === THRU ? 'MTD ' : '')) + M[a-1];
+                    cols = [{ h: 'Actual ' + lab, d: va, m: a, y }];
+                    if (B) { vb = budPer(a, y); cols.push({ h: 'Budget ' + lab, d: vb, m: a, bud: 1 }); }
+                } else {
+                    cols = rng(1, 12).map(i => ({ h: M[i-1], d: act[i], m: i, y: false, fut: THRU && i > THRU }))
+                        .concat([{ h: 'YTD', d: ytdA(last), m: last, y: true }]);
+                }
+
+                let h = '<tr><th>Line</th>' + cols.map(c => '<th>' + c.h + '</th>').join('') + (cmp ? '<th>Var</th><th>Var %</th>' : '') + '</tr>';
+                const row = (lbl, k, cls, cost, j) => {
+                    const g = d => j === undefined ? d[k] : d.sub[j];
+                    const tog = k === 'o' && cls === '';
+                    const acc = j !== undefined ? OL[j].accounts : (['r','c','int','da','tx'].includes(k) || tog ? (S.accounts[k] || []) : null);
+                    let s = '<tr class="' + (cls || '') + '"><td' + (tog ? ' id="plsTog" style="cursor:pointer"' : '') + '>' + (tog ? (open ? '▾ ' : '▸ ') : '') + lbl + '</td>';
+                    s += cols.map(c => {
+                        const val = g(c.d);
+                        if (c.fut) return '<td>–</td>';
+                        const drill = acc && acc.length && !c.bud && val ? ' data-k="' + k + '" data-acc="' + acc.join(',') + '" data-m="' + c.m + '" data-y="' + (c.y ? 1 : 0) + '" data-l="' + lbl.replace(/"/g, '&quot;') + '" data-h="' + c.h + '"' : '';
+                        return '<td' + drill + '>' + mn(val) + '</td>';
+                    }).join('');
+                    if (cmp) {
+                        const x = g(va), z = g(vb);
+                        if (x === null || z === null) s += '<td>–</td><td>–</td>';
+                        else {
+                            const d = x - z, p = z ? d / Math.abs(z) * 100 : null, good = cost ? d <= 0 : d >= 0;
+                            const cl = Math.abs(d) < 1 ? '' : (good ? 'up' : 'dn');
+                            s += '<td class="' + cl + '">' + (d >= 0 ? '▲ ' : '▼ ') + mn(Math.abs(d)) + '</td><td class="' + cl + '">' + (p === null ? '–' : p.toFixed(1) + '%') + '</td>';
+                        }
+                    }
+                    return s + '</tr>';
+                };
+                const mg = (lbl, k) => '<tr class="mg"><td>&nbsp;&nbsp;' + lbl + '</td>' + cols.map(c => '<td>' + (c.fut ? '–' : pct(c.d[k], c.d.r)) + '</td>').join('') +
+                    (cmp ? '<td colspan="2">' + ((va.r && vb.r) ? ((va[k] / va.r - vb[k] / vb.r) * 100).toFixed(1) + ' pts' : '–') + '</td>' : '') + '</tr>';
+
+                h += row('Revenue', 'r', 'tot') + row('Direct costs', 'c', '', 1) + row('Gross profit', 'g', 'tot') + mg('Gross margin', 'g')
+                   + row('Operating expenditure', 'o', '', 1);
+                if (open) OL.forEach((x, j) => h += row(x.label, 'o', 'sub', 1, j));
+                h += row('Total operating costs', 'tc', 'tot', 1) + row('Operating profit (EBITDA)', 'e', 'tot') + mg('EBITDA margin', 'e')
+                   + row('Interest (net)', 'int', '', 1) + row('Depreciation and amortisation', 'da', '', 1) + row('Total non-operating', 'nonop', 'tot', 1)
+                   + row('Profit before tax', 'pbt', 'tot') + mg('PBT margin', 'pbt') + row('Tax', 'tx', '', 1)
+                   + row('Net income', 'ni', 'tot') + mg('Net margin', 'ni');
+                $('plsTable').innerHTML = h;
+                const t = $('plsTog'); if (t) t.onclick = () => { open = !open; render(); };
+
+                let note = 'Total operating costs = direct costs + operating expenditure. Interest is financial expense (67) net of financial income (77). Hover an actual amount to see the transactions that make up 85% of it.';
+                if (v === 'bud' && !B) note = 'No budget is uploaded for ' + Y + '. Upload one on the Budget page to compare.';
+                else if (v === 'bud' && a === THRU && DIM) note += ' ' + M[a-1] + ' budget is prorated to ' + DAYS + ' of ' + DIM + ' days.';
+                if (v === 'bud' && B) note += ' The budget has no split of operating expenditure, so its lines show –.';
+                $('plsNote').textContent = note;
+            }
+
+            // Hover drill-down
+            const tip = $('plsTip'), wrap = $('plsWrap'), memo = {};
+            let cur = null;
+            const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' })[c]);
+            function place(td) {
+                const wr = wrap.getBoundingClientRect(), tr = td.getBoundingClientRect();
+                let x = tr.left - wr.left; if (x + 440 > wr.width) x = Math.max(0, wr.width - 440);
+                tip.style.left = x + 'px'; tip.style.top = (tr.bottom - wr.top + 4) + 'px';
+            }
+            function show(td, html) { tip.innerHTML = html; tip.style.display = 'block'; place(td); }
+            $('plsTable').addEventListener('mouseover', e => {
+                const td = e.target.closest('td[data-k]');
+                if (!td) { tip.style.display = 'none'; cur = null; return; }
+                if (cur === td) return; cur = td;
+                const m = +td.dataset.m, [from, to] = rangeOf(m, td.dataset.y === '1');
+                const side = td.dataset.k === 'r' ? 'credit' : 'debit';
+                const head = '<div style="font-weight:600;margin-bottom:4px;color:#1e3d44">' + esc(td.dataset.l) + ' · ' + esc(td.dataset.h) + '</div>';
+                const key = td.dataset.acc + '|' + from + '|' + to + '|' + side;
+                const draw = r => {
+                    if (!r || r.error) return head + '<div style="color:#b4432f">' + esc(r && r.error || 'Could not load transactions') + '</div>';
+                    if (!r.lines.length) return head + '<div style="color:#7c7466">No posted transactions.</div>';
+                    let s = head + '<table>';
+                    r.lines.forEach(l => {
+                        s += '<tr><td style="color:#7c7466">' + esc(l.date) + '</td><td>' + esc(l.who) + (l.what ? '<div style="color:#8a8578">' + esc(l.what) + '</div>' : '') +
+                             '<div style="color:#a09d95">' + esc(l.ref) + '</div></td><td style="text-align:right;font-weight:600">' + mn(l.amount) + '</td><td style="text-align:right;color:#7c7466">' + (l.cum_pct === null ? '' : Math.round(l.cum_pct) + '%') + '</td></tr>';
+                    });
+                    const last = r.lines[r.lines.length - 1].cum_pct;
+                    s += '</table><div style="color:#7c7466;margin-top:4px">' + r.lines.length + ' transactions = ' + (last === null ? '–' : Math.round(last) + '%') + ' of ' + mn(r.total) +
+                         (!r.reached && r.more ? ' · +' + r.more + ' more needed to reach 85%' : '') + '</div>';
+                    return s;
+                };
+                if (memo[key]) { show(td, draw(memo[key])); return; }
+                show(td, head + '<div style="color:#7c7466">Loading transactions…</div>');
+                const u = DRILL + (DRILL.includes('?') ? '&' : '?') + 'drill=1&side=' + side + '&from=' + from + '&to=' + to + '&acc=' + encodeURIComponent(td.dataset.acc);
+                fetch(u, { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, credentials: 'same-origin' })
+                    .then(r => r.json()).catch(() => ({ error: 'Could not load transactions' }))
+                    .then(r => { if (!r.error) memo[key] = r; if (cur === td) show(td, draw(r)); });
             });
+            $('plsTable').addEventListener('mouseleave', () => { tip.style.display = 'none'; cur = null; });
+
+            ['plsView','plsA','plsB','plsBasis'].forEach(id => $(id).addEventListener('change', render));
+            render();
         })();
         </script>
         @endpush
+        @endif
     @endif
 @endif
 @endsection
