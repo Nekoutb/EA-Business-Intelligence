@@ -1,0 +1,45 @@
+name: Fixed assets probe (tsa, read-only)
+
+# Read-only: why the TSA asset register reads empty. Only reads Odoo
+# (search_count / read_group). Changes NOTHING.
+on:
+  push:
+    branches:
+      - "claude/fixed-assets-probe"
+    paths:
+      - ".github/workflows/fixed-assets-probe.yml"
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Look (read-only)
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.SERVER_IP }}
+          username: ${{ secrets.SERVER_USER }}
+          password: ${{ secrets.SERVER_PASSWORD }}
+          port: 22
+          command_timeout: 10m
+          script: |
+            cd /var/www/eams/laravel-app
+            cat > /tmp/fa_probe.php <<'PHP'
+            $t = \App\Models\Tenant::where('slug', 'transatlanticd')->first();
+            app(\App\Tenancy\TenantContext::class)->set($t);
+            $o = \App\Odoo\OdooFactory::fromConfig();
+            $try = function ($label, $fn) { try { echo $label, ': ', json_encode($fn()), "\n"; } catch (\Throwable $e) { echo $label, ' ERROR: ', substr($e->getMessage(), 0, 200), "\n"; } };
+            $try('account.asset exists', fn () => count((array) $o->callModel('account.asset', 'fields_get', ['attributes' => ['type']])));
+            $try('asset.asset by state', fn () => $o->callModel('account.asset.asset', 'read_group', ['domain' => [], 'fields' => ['value:sum'], 'groupby' => ['state'], 'lazy' => false]));
+            $try('asset.asset fields', fn () => array_keys((array) $o->callModel('account.asset.asset', 'fields_get', ['attributes' => ['type']])));
+            $try('categories', fn () => $o->searchRead('account.asset.category', [], ['id', 'name', 'type'], ['context' => ['active_test' => false]]));
+            $try('depr lines by posted', fn () => $o->callModel('account.asset.depreciation.line', 'read_group', ['domain' => [], 'fields' => ['amount:sum'], 'groupby' => ['move_check'], 'lazy' => false]));
+            $try('depr lines next 12m by asset state', fn () => $o->callModel('account.asset.depreciation.line', 'read_group', ['domain' => [['depreciation_date', '>=', '2026-12-01'], ['depreciation_date', '<=', '2027-12-31']], 'fields' => ['amount:sum'], 'groupby' => ['move_check'], 'lazy' => false]));
+            $ids68 = array_map(fn ($r) => (int) $r['id'], $o->searchRead('account.account', [['code', '=like', '68%']], ['id'], []));
+            $try('odoo GL 68 posted 2026 by month', fn () => $o->callModel('account.move.line', 'read_group', ['domain' => [['parent_state', '=', 'posted'], ['date', '>=', '2026-01-01'], ['account_id', 'in', $ids68]], 'fields' => ['balance:sum'], 'groupby' => ['date:month'], 'lazy' => false]));
+            $try('odoo GL 68 draft 2026', fn () => $o->callModel('account.move.line', 'read_group', ['domain' => [['parent_state', '=', 'draft'], ['date', '>=', '2026-01-01'], ['account_id', 'in', $ids68]], 'fields' => ['balance:sum'], 'groupby' => [], 'lazy' => false]));
+            $try('warehouse GL 68 2026', fn () => ea_tdb()->table('wh_fact_gl_line')->where('tenant_id', $t->id)->whereIn('account_odoo_id', $ids68)->where('gl_date', '>=', '2026-01-01')->selectRaw('parent_state, COUNT(*) n, SUM(debit)-SUM(credit) bal, MAX(write_date) last_write')->groupBy('parent_state')->get());
+            $try('warehouse gl sync state', fn () => ea_tdb()->table('wh_sync_state')->where('tenant_id', $t->id)->get());
+            $try('bi.warehouse_gl', fn () => config('bi.warehouse_gl'));
+            PHP
+            timeout 300 php artisan tinker --execute="$(cat /tmp/fa_probe.php)" 2>&1 | cut -c1-1500
+            rm -f /tmp/fa_probe.php
