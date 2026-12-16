@@ -148,6 +148,24 @@ final class FixedAssetsService
         // 2. Depreciation YTD from the GL (class 68) and same window last year.
         $k['depreciation_ytd'] = $this->glSum('68%', $today->format('Y') . '-01-01', $today->format('Y-m-d'), $notes);
         $k['depreciation_py_same'] = $this->glSum('68%', ((int) $today->format('Y') - 1) . '-01-01', $today->modify('-1 year')->format('Y-m-d'), $notes);
+        $k['depreciation_ytd_gl'] = $k['depreciation_ytd'];
+        $k['depreciation_source'] = 'ledger';
+        // Legacy register: the charge is the register's own posted lines.
+        if ($legacy && $assets) try {
+            $regDepr = function (string $from, string $to): float {
+                $g = (array) $this->odoo->callModel('account.asset.depreciation.line', 'read_group', [
+                    'domain'  => [['move_check', '=', true], ['asset_id.state', 'in', ['open', 'close']],
+                                  ['depreciation_date', '>=', $from], ['depreciation_date', '<=', $to]],
+                    'fields'  => ['amount:sum'], 'groupby' => [], 'lazy' => false,
+                ]);
+                return (float) ($g[0]['amount'] ?? 0);
+            };
+            $k['depreciation_ytd'] = $regDepr($today->format('Y') . '-01-01', $today->format('Y-m-d'));
+            $k['depreciation_py_same'] = $regDepr(((int) $today->format('Y') - 1) . '-01-01', $today->modify('-1 year')->format('Y-m-d'));
+            $k['depreciation_source'] = 'register';
+        } catch (\Throwable $e) {
+            $notes[] = 'Register depreciation unavailable; depreciation YTD is the ledger (class 68).';
+        }
 
         // 3. Next-12-month depreciation schedule (draft entries Odoo has already
         //    generated for each running asset).
@@ -226,18 +244,17 @@ final class FixedAssetsService
                 elseif ($p2 === '28') $glAccum += -$b['balance'];
             }
             if ($glGross > 0) {
-                $k['register_gross']       = $k['gross_value'];
-                $k['register_nbv']         = $k['net_book_value'];
-                $k['gross_value']          = $glGross;
-                $k['accumulated_depr']     = $glAccum;
-                $k['net_book_value']       = $glGross - $glAccum;
-                $k['depreciation_ratio_pct'] = 100 * $glAccum / $glGross;
-                $k['source']               = 'ledger';
-                if (abs($glGross - $k['register_gross']) > 0.05 * $glGross) {
-                    $gapMsg = sprintf('Totals are the general-ledger balances (classes 21–24 gross, 28 depreciation). '
-                        . 'The Odoo asset register holds %s %s gross, %.0f%% of the ledger: assets imported at net book value '
-                        . 'or missing from the register. Per-asset tables below come from the register.',
-                        number_format($k['register_gross'], 0, '.', ' '), $currency, 100 * $k['register_gross'] / $glGross);
+                // Headline figures stay the REGISTER's (what the asset owner
+                // maintains in Odoo); the ledger is kept beside them so the
+                // page can show the gap instead of hiding the register.
+                $k['ledger_gross'] = $glGross;
+                $k['ledger_accum'] = $glAccum;
+                $k['ledger_nbv']   = $glGross - $glAccum;
+                $k['ledger_ratio_pct'] = 100 * $glAccum / $glGross;
+                if ($assets && abs($glGross - $k['gross_value']) > 0.05 * $glGross) {
+                    $gapMsg = sprintf('Figures are the Odoo asset register. The general ledger carries %s %s gross (classes 21–24) '
+                        . 'against %s in the register: see the ledger rows under "Register by asset class".',
+                        number_format($glGross, 0, '.', ' '), $currency, number_format($k['gross_value'], 0, '.', ' '));
                 }
             }
         } catch (\Throwable $e) {

@@ -26,13 +26,13 @@
 
     <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4 mb-4">
         <x-kpi title="Gross value" :value="$m($k['gross_value'] ?? 0)" :sub="number_format((int) ($k['active_asset_count'] ?? 0)) . ' assets'" color="indigo"
-               hint="Original cost of every asset still in service." />
+               hint="Original cost of every asset in service in the Odoo asset register." />
         <x-kpi title="Accumulated depreciation" :value="$m($k['accumulated_depr'] ?? 0)" :sub="number_format((float) ($k['depreciation_ratio_pct'] ?? 0), 1) . '% of gross consumed'" color="amber"
                hint="Gross value minus net book value. A high share means an ageing asset base that will need replacing." />
         <x-kpi title="Net book value" :value="$m($k['net_book_value'] ?? 0)" color="emerald"
                hint="What the assets still carry on the balance sheet." />
         <x-kpi title="Depreciation YTD" :value="$m($k['depreciation_ytd'] ?? 0)" :vsPy="$dVs" prefer="down" color="slate"
-               hint="Charge booked to class 68 this year, compared with the same window last year." />
+               :hint="($k['depreciation_source'] ?? '') === 'register' ? 'Depreciation posted from the asset register this year (ledger class 68: ' . $m($k['depreciation_ytd_gl'] ?? 0) . '), compared with the same window last year.' : 'Charge booked to class 68 this year, compared with the same window last year.'" />
         <x-kpi title="Average age" :value="number_format((float) ($k['avg_asset_age_years'] ?? 0), 1) . ' yrs'" sub="weighted by cost" color="slate" />
         <x-kpi title="Replace / renew" :value="number_format((int) ($k['fully_depreciated_count'] ?? 0) + (int) ($k['eol_12m_count'] ?? 0))"
                :sub="number_format((int) ($k['fully_depreciated_count'] ?? 0)) . ' fully depreciated · ' . number_format((int) ($k['eol_12m_count'] ?? 0)) . ' end ≤ 12 mo'" color="coral"
@@ -81,23 +81,24 @@
                         $regGross = (float) array_sum(array_column($regRows, 'gross'));
                         $regAccum = (float) array_sum(array_column($regRows, 'accum'));
                         $regNbv   = (float) array_sum(array_column($regRows, 'nbv'));
-                        $fromGl   = ($k['source'] ?? '') === 'ledger';
+                        $fromGl   = isset($k['ledger_gross']);
+                        $lgG = (float) ($k['ledger_gross'] ?? 0); $lgA = (float) ($k['ledger_accum'] ?? 0); $lgN = (float) ($k['ledger_nbv'] ?? 0);
                     @endphp
                     <td class="{{ $td }} {{ $num }}">{{ $x($regGross) }}</td><td class="{{ $td }} {{ $num }}">{{ $x($regAccum) }}</td>
                     <td class="{{ $td }} {{ $num }}">{{ $x($regNbv) }}</td><td class="{{ $td }} {{ $num }}">{{ number_format($regGross > 0 ? 100 * $regAccum / $regGross : 0, 1) }}%</td>
                     <td class="{{ $td }}"></td><td class="{{ $td }} {{ $num }}">{{ (int) ($k['fully_depreciated_count'] ?? 0) }}</td><td class="{{ $td }} {{ $num }}">100%</td>
                 </tr>
-                @if ($fromGl && abs((float) ($k['gross_value'] ?? 0) - $regGross) >= 1)
+                @if ($fromGl && abs($lgG - $regGross) >= 1)
                 <tr class="text-[#7c7466]">
                     <td class="{{ $td }}">General ledger (classes 21–24 / 28)</td><td class="{{ $td }}"></td>
-                    <td class="{{ $td }} {{ $num }}">{{ $x($k['gross_value'] ?? 0) }}</td><td class="{{ $td }} {{ $num }}">{{ $x($k['accumulated_depr'] ?? 0) }}</td>
-                    <td class="{{ $td }} {{ $num }}">{{ $x($k['net_book_value'] ?? 0) }}</td><td class="{{ $td }} {{ $num }}">{{ number_format((float) ($k['depreciation_ratio_pct'] ?? 0), 1) }}%</td>
+                    <td class="{{ $td }} {{ $num }}">{{ $x($lgG) }}</td><td class="{{ $td }} {{ $num }}">{{ $x($lgA) }}</td>
+                    <td class="{{ $td }} {{ $num }}">{{ $x($lgN) }}</td><td class="{{ $td }} {{ $num }}">{{ number_format((float) ($k['ledger_ratio_pct'] ?? 0), 1) }}%</td>
                     <td class="{{ $td }}" colspan="3"></td>
                 </tr>
                 <tr class="text-[#7c7466]">
                     <td class="{{ $td }}">Not in the register</td><td class="{{ $td }}"></td>
-                    <td class="{{ $td }} {{ $num }}">{{ $x((float) ($k['gross_value'] ?? 0) - $regGross) }}</td><td class="{{ $td }} {{ $num }}">{{ $x((float) ($k['accumulated_depr'] ?? 0) - $regAccum) }}</td>
-                    <td class="{{ $td }} {{ $num }}">{{ $x((float) ($k['net_book_value'] ?? 0) - $regNbv) }}</td>
+                    <td class="{{ $td }} {{ $num }}">{{ $x($lgG - $regGross) }}</td><td class="{{ $td }} {{ $num }}">{{ $x($lgA - $regAccum) }}</td>
+                    <td class="{{ $td }} {{ $num }}">{{ $x($lgN - $regNbv) }}</td>
                     <td class="{{ $td }}" colspan="4"></td>
                 </tr>
                 @endif
