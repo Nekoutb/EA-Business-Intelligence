@@ -70,7 +70,7 @@ final class ProductRevenueTsdController extends Controller
                 new ProductVolumeService($client),
                 new GLRevenueService($client),
             );
-            $cacheKey = 'prt_v6_' . $tenant->id . '_' . $year . '_' . $periodType . '_' . $monthFilter;
+            $cacheKey = 'prt_v7_' . $tenant->id . '_' . $year . '_' . $periodType . '_' . $monthFilter;
             $analysis = ea_cached(
                 $cacheKey,
                 fn() => $svc->analyze($tenant, $year, $today, $periodType, $monthFilter)

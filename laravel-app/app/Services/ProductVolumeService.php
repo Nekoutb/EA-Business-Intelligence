@@ -82,6 +82,7 @@ class ProductVolumeService
         // 12 monthly scanRevenueBreakdown calls. Each call returns the
         // full category breakdown for that month; we copy each category's
         // count into the matching product's monthly slot.
+        $failed = 0; $lastErr = '';
         for ($m = 1; $m <= 12; $m++) {
             $from = new \DateTimeImmutable(sprintf('%04d-%02d-01 00:00:00', $year, $m));
             $to   = $from->modify('last day of this month')->setTime(23, 59, 59);
@@ -90,9 +91,11 @@ class ProductVolumeService
                 $breakdown = $this->ops->scanRevenueBreakdown($from, $to);
             } catch (\Throwable $e) {
                 // Per-month failure: leave that month's actuals at 0; keep going.
+                $failed++; $lastErr = $e->getMessage();
                 continue;
             }
             if (!empty($breakdown['error'])) {
+                $failed++; $lastErr = (string) $breakdown['error'];
                 continue;
             }
 
@@ -103,6 +106,13 @@ class ProductVolumeService
                 // (voiture + vehicles_unclassified both land in cars).
                 $result[$productKey][$m] = (int) ($result[$productKey][$m] ?? 0) + (int) ($row['count'] ?? 0);
             }
+        }
+
+        // Every month failed: that is an outage, not a year of zero scans.
+        // Throw so the caller shows an error and nothing is cached - a cached
+        // all-zero result was served for days on tsa (16/12/2026).
+        if ($failed === 12) {
+            throw new \RuntimeException('Scan volumes unavailable: ' . $lastErr);
         }
 
         return $result;
