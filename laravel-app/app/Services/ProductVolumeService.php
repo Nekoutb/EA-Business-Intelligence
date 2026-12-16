@@ -32,10 +32,75 @@ use App\Odoo\OdooClient;
 class ProductVolumeService
 {
     private OperationsService $ops;
+    private OdooClient $odoo;
+    /** 'scanned' (aw_cargo scan dates) or 'invoiced' (warehouse invoice lines). */
+    private string $source = 'scanned';
 
     public function __construct(OdooClient $odoo)
     {
-        $this->ops = new OperationsService($odoo);
+        $this->odoo = $odoo;
+        $this->ops  = new OperationsService($odoo);
+    }
+
+    /** Where the last monthlyVolumes() call read its volumes from. */
+    public function source(): string
+    {
+        return $this->source;
+    }
+
+    /**
+     * True when this Odoo records scans with a scan date (aw_cargo.equipment
+     * .scanned_date, as on transatlanticd). tsa's ERP_TSA_SIP_PRODUCTION has
+     * the model without that field, so every scan query is refused there.
+     */
+    private function hasScanDates(): bool
+    {
+        try {
+            $f = (array) $this->odoo->callModel('aw_cargo.equipment', 'fields_get', ['attributes' => ['type']]);
+            return array_key_exists('scanned_date', $f);
+        } catch (\Throwable $e) {
+            return false;
+        }
+    }
+
+    /**
+     * Monthly volumes from invoiced quantities on container products, for
+     * instances without scan dates (same source as Operations_TSA). The
+     * product category carries size and direction, e.g. "20''/import",
+     * "40''/Export". Products that cannot be read from the invoices stay
+     * null (shown as no actuals) rather than a false zero.
+     */
+    private function invoicedVolumes(int $year, array $registry): array
+    {
+        $tenantId = (int) (optional(tenant())->id ?? 0);
+        if ($tenantId <= 0) throw new \RuntimeException('No workspace in scope for invoiced volumes.');
+
+        $result = [];
+        foreach ($registry as $product) $result[(string) $product['key']] = array_fill(1, 12, null);
+        $tracked = ['container_import_40', 'container_import_20', 'container_export_40', 'container_export_20'];
+        foreach ($tracked as $k) if (isset($result[$k])) $result[$k] = array_fill(1, 12, 0);
+
+        $rows = ea_tdb()->table('wh_fact_gl_line as l')
+            ->join('wh_dim_product as p', function ($j) {
+                $j->on('p.tenant_id', '=', 'l.tenant_id')->on('p.odoo_id', '=', 'l.product_odoo_id');
+            })
+            ->where('l.tenant_id', $tenantId)
+            ->whereNotNull('l.product_odoo_id')
+            ->whereBetween('l.invoice_date', [$year . '-01-01', $year . '-12-31'])
+            ->selectRaw("MONTH(l.invoice_date) m, LOWER(COALESCE(p.category_name, '')) cat, LOWER(COALESCE(p.name, '')) pname, SUM(l.quantity) qty")
+            ->groupBy('m', 'cat', 'pname')->get();
+
+        foreach ($rows as $r) {
+            $txt = $r->cat . ' ' . $r->pname;
+            $dir = str_contains($txt, 'import') ? 'import' : (str_contains($txt, 'export') ? 'export' : null);
+            $size = preg_match('/\b(40|45)\b|40\'|45\'/', $txt) ? '40' : (preg_match('/\b20\b|20\'/', $txt) ? '20' : null);
+            if ($dir === null || $size === null) continue;   // transbo, services, other products
+            $key = "container_{$dir}_{$size}";
+            if (!isset($result[$key])) continue;
+            $m = (int) $r->m;
+            $result[$key][$m] = (int) ($result[$key][$m] ?? 0) + (int) round((float) $r->qty);
+        }
+        return $result;
     }
 
     /**
@@ -47,6 +112,12 @@ class ProductVolumeService
     public function monthlyVolumes(int $year): array
     {
         $registry = (array) config('budget_products.products', []);
+
+        if (!$this->hasScanDates()) {
+            $this->source = 'invoiced';
+            return $this->invoicedVolumes($year, $registry);
+        }
+        $this->source = 'scanned';
 
         // Initial state: pending products get nulls (no Odoo source),
         // tracked products get zeros that we'll add into as we walk

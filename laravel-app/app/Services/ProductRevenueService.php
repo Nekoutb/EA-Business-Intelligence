@@ -282,6 +282,7 @@ final class ProductRevenueService
         $nonInvoice = $this->gl->fetchNonInvoiceClass70Lines($year, $endMonth);
 
         return [
+            'volume_source' => method_exists($this->volumes, 'source') ? $this->volumes->source() : 'scanned',
             'year'        => $year,
             'today_month' => $todayMonth,
             'period_type' => $periodType,
