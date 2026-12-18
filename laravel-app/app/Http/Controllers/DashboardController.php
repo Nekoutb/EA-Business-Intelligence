@@ -59,7 +59,7 @@ class DashboardController extends Controller
             // amount_untaxed_signed (HT). Old cached entries are stale and
             // would otherwise serve TTC figures for up to 5 minutes after
             // deploy. The new prefix bypasses them cleanly.
-            $data   = ea_cached("revenue_ht_v1_{$cacheTag}" . (\App\Support\UnitName::get() === 'file' ? '_f' . \App\Services\ProductivityOverrides::fingerprint() . (\App\Services\FileCounts::clearanceMode() ? 'c' : '') : ''),
+            $data   = ea_cached("revenue_ht_v1_{$source}_{$cacheTag}" . (\App\Support\UnitName::get() === 'file' ? '_f' . \App\Services\ProductivityOverrides::fingerprint() . (\App\Services\FileCounts::clearanceMode() ? 'c' : '') : ''),
                 fn () => (new RevenueService($client, $source))->analyze(null, $period));
             try {
                 $pl = ea_cached("pl_{$cacheTag}",

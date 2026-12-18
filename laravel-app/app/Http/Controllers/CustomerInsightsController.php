@@ -18,7 +18,7 @@ class CustomerInsightsController extends Controller
             'month' => (int) $request->query('month', $today->format('m')),
         ];
 
-        $cacheKey = 'customers_' . md5(json_encode($period));
+        $cacheKey = 'customers_' . strtolower((string) config_env('REVENUE_SOURCE', 'invoice')) . '_' . md5(json_encode($period));
         $analysis = null;
         $insights = null;
         $error = null;

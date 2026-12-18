@@ -21,7 +21,7 @@ class RevenueController extends Controller
         // Cache key prefix bumped to revenue_ht_v1_ on 2026-05-11 when
         // RevenueService switched amount_total_signed (TTC) → amount_untaxed_signed
         // (HT). Bypasses stale TTC-era cache entries on deploy.
-        $cacheKey = 'revenue_ht_v1_' . md5(json_encode($period)) . (\App\Support\UnitName::get() === 'file' ? '_f' . \App\Services\ProductivityOverrides::fingerprint() . (\App\Services\FileCounts::clearanceMode() ? 'c' : '') : '');
+        $cacheKey = 'revenue_ht_v1_' . strtolower((string) config_env('REVENUE_SOURCE', 'invoice')) . '_' . md5(json_encode($period)) . (\App\Support\UnitName::get() === 'file' ? '_f' . \App\Services\ProductivityOverrides::fingerprint() . (\App\Services\FileCounts::clearanceMode() ? 'c' : '') : '');
         $data  = null; $error = null; $profitability = null;
         try {
             $client = OdooFactory::fromConfig();

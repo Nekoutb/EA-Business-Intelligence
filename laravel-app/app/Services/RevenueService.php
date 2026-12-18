@@ -186,7 +186,7 @@ final class RevenueService
         // Only for the invoice source: the warehouse holds account.move, and
         // a tenant configured for sale.order or pos.order has no local table
         // to answer from, so those keep going to Odoo.
-        if ($model === 'account.move' && ($whT = $this->whTenantId()) !== null) {
+        if ($model === 'account.move' && $this->source === 'invoice' && ($whT = $this->whTenantId()) !== null) {
             try {
                 $base = fn () => ea_tdb()->table('wh_fact_invoice')
                     ->where('wh_fact_invoice.tenant_id', $whT)
@@ -647,7 +647,7 @@ final class RevenueService
         }
         $total = (float) ($analysis['current']['total'] ?? 0.0);
 
-        if ($this->source === 'invoice') {
+        if (in_array($this->source, ['invoice', 'clearance'], true)) {
             $lineModel  = 'account.move.line';
             $parent     = 'move_id';
             $amountField = 'price_subtotal';
@@ -770,6 +770,29 @@ final class RevenueService
                     'pos.order.line',
                     'order_id',
                 ];
+            case 'clearance':
+                // Clearance application (elite_clearance, Elimelec): every
+                // customer invoice or credit note issued on a clearance file,
+                // CONFIRMED OR NOT - a draft carrying an invoice date has been
+                // issued to the client in the app even if not yet posted in
+                // accounting. Cancelled and voided documents are excluded, as
+                // are invoices migrated from the legacy system.
+                return [
+                    'account.move',
+                    [
+                        ['logistics_file_id', '!=', false],
+                        ['move_type', 'in', ['out_invoice', 'out_refund']],
+                        ['state', 'in', ['draft', 'posted']],
+                        ['clearance_voided', '!=', true],
+                        ['is_legacy', '=', false],
+                        ['invoice_date', '>=', $from->format('Y-m-d')],
+                        ['invoice_date', '<=', $to->format('Y-m-d')],
+                    ],
+                    'invoice_date',
+                    'amount_untaxed_signed',
+                    'account.move.line',
+                    'move_id',
+                ];
             case 'invoice':
             default:
                 // account.move: verified against Odoo 13 -> 18.
@@ -822,7 +845,7 @@ final class RevenueService
         }
 
         // Determine line model and fields based on source
-        if ($this->source === 'invoice') {
+        if (in_array($this->source, ['invoice', 'clearance'], true)) {
             $lineModel   = 'account.move.line';
             $parent      = 'move_id';
             $amountField = 'price_subtotal';
@@ -938,7 +961,7 @@ final class RevenueService
             return [];
         }
 
-        if ($this->source === 'invoice') {
+        if (in_array($this->source, ['invoice', 'clearance'], true)) {
             $lineModel   = 'account.move.line';
             $parent      = 'move_id';
             $qtyField    = 'quantity';
