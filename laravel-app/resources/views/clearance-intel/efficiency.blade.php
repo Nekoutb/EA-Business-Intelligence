@@ -191,10 +191,10 @@
                 + (shown.length ? shown.map(x => `<tr><td class="${td} font-semibold">${x.file_id ? `<a class="text-brand-700 hover:underline" href="${FILE}${x.file_id}">${esc(x.file)}</a>` : esc(x.file)}</td><td class="${td}">${esc(x.client)}</td><td class="${td}"><span class="text-[10px] px-1.5 py-0.5 rounded ${x.origin === 'Legacy' ? 'bg-slate-100 text-slate-600' : 'bg-sky-50 text-sky-700'}">${x.origin === 'Legacy' ? 'Legacy' : (x.origin === 'Odoo' ? 'Odoo' : '—')}</span></td><td class="${td} whitespace-nowrap">${esc(x.date)}</td>
                     <td class="${td} text-right"><span class="text-[11px] px-1.5 py-0.5 rounded ${rag(x.age)}">${x.age ?? '—'}</span></td><td class="${td} text-right tabular-nums ${x.amount < 0 ? 'text-rose-700' : ''}">${x.amount ? nf(x.amount) : '—'}</td>
                     <td class="${td}">${esc(x.who)}</td><td class="${td} whitespace-normal">${esc(x.detail)}${x.note ? `<div class="text-[11px] text-[#5b5348] mt-0.5">Commentaire : « ${esc(x.note)} »</div>` : ''}</td>
-                    <td class="${td}"><button type="button" data-n="${esc(x.key)}" class="text-[11px] underline text-brand-700">${nc(x.key) ? nc(x.key) + ' note(s)' : 'Ajouter'}</button></td></tr>`
-                    + (open === x.key ? `<tr><td colspan="9" class="${td} bg-[#faf9f6]"><div class="space-y-1 mb-2">${(NOTES[x.key] || []).map(n => `<div class="text-[12px]"><span class="text-[#8a8578]">${esc(n.at)} · ${esc(n.by)} :</span> ${esc(n.text)}</div>`).join('') || '<div class="text-[12px] text-[#8a8578]">Aucune note de suivi.</div>'}</div>
-                        <div class="flex gap-2"><input id="wlNote" maxlength="2000" class="flex-1 text-[12px] border border-[#e8e4de] rounded-md px-2 py-1" placeholder="Relancé le client, attend la quittance PAD…">
-                        <button type="button" data-save="${esc(x.key)}" data-fid="${x.file_id || ''}" data-fn="${esc(x.file)}" class="text-[12px] border border-[#1e3d44] text-[#1e3d44] rounded-md px-3 py-1">Enregistrer</button></div><div id="wlNoteErr" class="text-[11px] text-rose-700 mt-1"></div></td></tr>` : '')).join('')
+                    <td class="${td} min-w-[260px]">${(() => { const ns = NOTES[x.key] || [], l = ns[ns.length - 1];
+                        return (l ? `<div class="text-[11px] text-[#5b5348] mb-1 whitespace-normal" title="${esc(ns.map(n => n.at + ' · ' + n.by + ' : ' + n.text).join('\n'))}"><span class="text-[#8a8578]">${esc(l.at)} · ${esc(l.by)} :</span> ${esc(l.text)}${ns.length > 1 ? ` <span class="text-[#8a8578]">(+${ns.length - 1})</span>` : ''}</div>` : '')
+                        + `<div class="flex gap-1"><input data-ni="${esc(x.key)}" maxlength="2000" class="flex-1 min-w-0 text-[12px] border border-[#e8e4de] rounded-md px-2 py-0.5" placeholder="Note de suivi…">
+                        <button type="button" data-save="${esc(x.key)}" data-fid="${x.file_id || ''}" data-fn="${esc(x.file)}" class="text-[11px] border border-[#1e3d44] text-[#1e3d44] rounded-md px-2">Enregistrer</button></div>`; })()}</td></tr>`).join('')
                 : `<tr><td colspan="9" class="${td} text-[#8a8578] py-4">Rien dans cette sélection.</td></tr>`);
             document.getElementById('wlMore').innerHTML = r.length > limit ? `${limit} sur ${r.length} affichés · <button type="button" id="wlAll" class="underline">tout afficher</button>` : (bk !== null ? `Tranche ${BL[bk]} — cliquez à nouveau la tranche pour tout voir.` : '');
             const keys = Q.map(q => q.key);
@@ -204,14 +204,14 @@
         document.getElementById('wl').addEventListener('click', e => {
             const t = e.target.closest('[data-q],[data-b],[data-c],[data-n],[data-save],#wlAll'); if (!t) return;
             if (t.dataset.save) {
-                const inp = document.getElementById('wlNote'), err = document.getElementById('wlNoteErr'), v = inp.value.trim();
-                if (!v) { err.textContent = 'Saisissez une note d\'abord.'; return; }
+                const inp = t.parentNode.querySelector('[data-ni]'), v = inp.value.trim();
+                if (!v) { inp.placeholder = 'Saisissez une note d\'abord'; inp.focus(); return; }
                 const fd = new FormData(); fd.append('_token', CSRF); fd.append('row_key', t.dataset.save); fd.append('followup', v);
                 if (t.dataset.fid) fd.append('file_id', t.dataset.fid); fd.append('file_name', t.dataset.fn);
                 t.disabled = true;
                 fetch(POST, {method: 'POST', body: fd, headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}})
                     .then(r => r.ok ? r.json() : Promise.reject()).then(n => { (NOTES[t.dataset.save] ||= []).push(n); draw(); })
-                    .catch(() => { t.disabled = false; err.textContent = 'Note non enregistrée. Réessayez.'; });
+                    .catch(() => { t.disabled = false; t.textContent = 'Réessayer'; t.classList.add('text-rose-700'); });
                 return;
             }
             if (t.dataset.n) { open = open === t.dataset.n ? null : t.dataset.n; draw(); return; }
@@ -220,6 +220,9 @@
             else if (t.dataset.b !== undefined) { bk = bk === +t.dataset.b ? null : +t.dataset.b; limit = 50; }
             else { client = client === t.dataset.c ? '' : t.dataset.c; document.getElementById('wlClient').value = client; }
             draw();
+        });
+        document.getElementById('wl').addEventListener('keydown', e => {
+            if (e.key === 'Enter' && e.target.dataset && e.target.dataset.ni !== undefined) { e.preventDefault(); e.target.parentNode.querySelector('[data-save]').click(); }
         });
         document.getElementById('wlClient').addEventListener('change', e => { client = e.target.value; draw(); });
         document.getElementById('wlCsv').addEventListener('click', () => {
