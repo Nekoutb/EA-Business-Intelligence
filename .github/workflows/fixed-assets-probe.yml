@@ -28,13 +28,15 @@ jobs:
             app(\App\Tenancy\TenantContext::class)->set($t);
             $o = \App\Odoo\OdooFactory::fromConfig();
             $try = function ($label, $fn) { try { echo $label, ': ', json_encode($fn()), "\n"; } catch (\Throwable $e) { echo $label, ' ERROR: ', substr($e->getMessage(), 0, 200), "\n"; } };
-            $try('REVENUE_SOURCE', fn () => config_env('REVENUE_SOURCE', 'invoice'));
-            $flds = (array) $o->callModel('account.move', 'fields_get', ['attributes' => ['type', 'string', 'selection']]);
-            $try('move selection fields', fn () => array_map(fn ($f) => [$f['string'] ?? '', $f['selection'] ?? null], array_filter($flds, fn ($f) => ($f['type'] ?? '') === 'selection' && preg_match('/state|status|issu/i', json_encode($f)))));
-            $try('custom move fields', fn () => array_values(array_filter(array_keys($flds), fn ($k) => preg_match('/clear|logist|issu|x_|legacy/i', $k))));
-            $dom = [['logistics_file_id', '!=', false], ['move_type', 'in', ['out_invoice', 'out_refund']]];
-            $try('clearance invoices by state', fn () => $o->callModel('account.move', 'read_group', ['domain' => $dom, 'fields' => ['amount_untaxed_signed:sum'], 'groupby' => ['state'], 'lazy' => false]));
-            $try('clearance invoices by state+legacy 2026', fn () => $o->callModel('account.move', 'read_group', ['domain' => array_merge($dom, [['invoice_date', '>=', '2026-01-01']]), 'fields' => ['amount_untaxed_signed:sum'], 'groupby' => ['state', 'is_legacy'], 'lazy' => false]));
+            $sel = function ($m, $re) use ($o) { $f = (array) $o->callModel($m, 'fields_get', ['attributes' => ['type', 'string', 'selection', 'relation']]); return array_map(fn ($x) => [$x['type'] ?? '', $x['string'] ?? '', $x['selection'] ?? ($x['relation'] ?? null)], array_filter($f, fn ($x, $k) => preg_match($re, $k . ' ' . ($x['string'] ?? '')), ARRAY_FILTER_USE_BOTH)); };
+            $try('file fields', fn () => $sel('logistics.file', '/return|retour|billing|waiver|missing|convert|urgent|state|reject/i'));
+            $try('expense fields', fn () => $sel('logistics.expense', '/urgent|convert|state|regular|justif/i'));
+            $try('task fields', fn () => $sel('clearance.task', '/.*/'));
+            $try('doc fields', fn () => $sel('logistics.file.document', '/.*/'));
+            $try('files by state+billing', fn () => $o->callModel('logistics.file', 'read_group', ['domain' => [['state', 'not in', ['imported', 'cancel']]], 'fields' => ['id:count'], 'groupby' => ['state', 'billing_status'], 'lazy' => false]));
+            $try('tasks by kind', fn () => $o->callModel('clearance.task', 'read_group', ['domain' => [], 'fields' => ['amount:sum'], 'groupby' => ['kind'], 'lazy' => false]));
+            $try('urgent expenses by state', fn () => $o->callModel('logistics.expense', 'read_group', ['domain' => [['category_is_urgent', '=', true], ['is_legacy', '=', false]], 'fields' => ['amount:sum'], 'groupby' => ['state'], 'lazy' => false]));
+            $try('return notes', fn () => array_map(fn ($m) => [$m['date'], $m['res_id'], mb_substr(trim(strip_tags($m['body'])), 0, 160)], $o->searchRead('mail.message', [['model', '=', 'logistics.file'], '|', '|', ['body', 'ilike', 'return'], ['body', 'ilike', 'retour'], ['body', 'ilike', 'renvoy']], ['date', 'res_id', 'body'], 0, 12, 'date desc')));
             PHP
-            timeout 300 php artisan tinker --execute="$(cat /tmp/fa_probe.php)" 2>&1 | cut -c1-1500
+            timeout 300 php artisan tinker --execute="$(cat /tmp/fa_probe.php)" 2>&1 | cut -c1-4000
             rm -f /tmp/fa_probe.php
