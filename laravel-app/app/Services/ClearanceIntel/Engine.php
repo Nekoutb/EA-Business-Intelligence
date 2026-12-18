@@ -671,7 +671,7 @@ final class Engine
         $rows = []; $notes = [];
         $add = function (string $q, ?int $fid, ?string $since, float $amt, string $who, string $detail, array $extra = []) use (&$rows, $F, $now) {
             $f = $fid ? ($F[$fid] ?? null) : null;
-            $rows[] = $extra + ['q' => $q, 'file_id' => $fid, 'file' => $f['name'] ?? '—', 'client' => $f['client'] ?? '—',
+            $rows[] = $extra + ['q' => $q, 'key' => $q . ':' . ($extra['ref'] ?? $fid), 'date' => $since ? self::fr($since) : '—', 'file_id' => $fid, 'file' => $f['name'] ?? '—', 'client' => $f['client'] ?? '—',
                 'age' => $since ? self::days($since, $now) : null, 'amount' => round($amt), 'who' => $who ?: '—', 'detail' => $detail];
         };
         // Live = not yet billed per the file's own billing status (a file
@@ -688,7 +688,7 @@ final class Engine
             $fid = CD::m2oId($t['file_id'] ?? false);
             if ($fid) $approvals[$fid] = true;
             $add('approvals', $fid, self::d($t['date_landed'] ?? null), (float) ($t['amount'] ?? 0),
-                CD::m2oName($t['holder_user_id'] ?? false), $kinds[$k] ?? $k);
+                CD::m2oName($t['holder_user_id'] ?? false), $kinds[$k] ?? $k, ['ref' => 't' . ($t['id'] ?? '')]);
         }
         $urgent = []; $lastDebours = []; $stLabel = $this->ds->selection['logistics.expense.state'] ?? [];
         foreach ($this->ds->expenses as $e) {
@@ -698,15 +698,18 @@ final class Engine
             $last = self::d($e['date_settled'] ?? null) ?? self::d($e['date_approved'] ?? null) ?? self::d($e['date_requested'] ?? null);
             if ($last && (!isset($lastDebours[$fid]) || $last > $lastDebours[$fid])) $lastDebours[$fid] = $last;
             if (Rules::isOpenAdvance($e)) {
+                $desc = $this->ds->expenseDesc[(int) $e['id']] ?? '';
                 $add('advances', $fid, self::d($e['date_settled'] ?? null), (float) ($e['amount'] ?? 0),
-                    CD::m2oName($e['employee_id'] ?? false), ($e['name'] ?? '') . ' · ' . ($stLabel[$st] ?? $st));
+                    CD::m2oName($e['employee_id'] ?? false),
+                    trim(($desc !== '' ? $desc . ' · ' : '') . CD::m2oName($e['category_id'] ?? false) . ' · ' . ($e['name'] ?? '') . ' · ' . ($stLabel[$st] ?? $st), ' ·'),
+                    ['ref' => 'e' . $e['id']]);
             }
             // Urgent débours still to convert into a regular one (elite_clearance's own flag).
             if (!empty($e['category_is_urgent']) && !empty($e['can_convert_urgent'])) {
                 $urgent[$fid] = true;
                 $add('urgent', $fid, self::d($e['date_requested'] ?? null), (float) ($e['amount'] ?? 0),
                     CD::m2oName($e['employee_id'] ?? false) ?: CD::m2oName($e['create_uid'] ?? false),
-                    CD::m2oName($e['category_id'] ?? false) . ' · ' . ($stLabel[$st] ?? $st));
+                    CD::m2oName($e['category_id'] ?? false) . ' · ' . ($stLabel[$st] ?? $st), ['ref' => 'e' . $e['id']]);
             }
         }
 
@@ -717,6 +720,11 @@ final class Engine
         }
         foreach ($F as $id => $f) {
             if (!$live($f)) {
+                $bsx = (string) ($this->ds->files[$id]['billing_status'] ?? '');
+                if ($f['state'] === 'ops_closed' && $bsx === 'billed') {
+                    $add('to_close', $id, $f['billed'], $f['fees'], $f['owner'], 'Facturé le ' . self::fr($f['billed']) . ' · reste à clôturer'
+                        . ($f['balance_due'] > 0.5 ? ' · solde client ' . number_format($f['balance_due'], 0, ',', ' ') : ''));
+                }
                 if ($f['net'] !== null && $f['net'] < 0 && $f['billed'] && self::days($f['billed'], $now) <= 365) {
                     $add('loss', $id, $f['billed'], $f['net'], $f['owner'], 'Honoraires ' . number_format($f['fees'], 0, ',', ' ')
                         . ' · coûts ' . number_format((float) $f['overhead'], 0, ',', ' ') . ($f['undercharge'] > 0.5 ? ' · débours absorbés' : ''));
@@ -734,7 +742,7 @@ final class Engine
                 $ret = $ro ? self::d($ro['date'] ?? null) : ($note['date'] ?? null);
                 $add('returned', $id, $ret, $f['debours_incurred'], $f['owner'],
                     ($why && $why !== '—' ? $why : 'Motif non renseigné') . ($ro ? ' · par ' . CD::m2oName($ro['user_id'] ?? false) : ''),
-                    $note ? ['note' => mb_substr($note['text'], 0, 300)] : []);
+                    ['note' => mb_substr(($ro ? ($this->ds->reopenNotes[(int) ($ro['id'] ?? 0)] ?? null) : null) ?? ($note['text'] ?? ''), 0, 400)]);
                 $ret = $ret ?? true;
             } elseif ($f['state'] === 'ops_closed' && $bs === 'not_billed') {
                 $add('to_bill', $id, $f['ops_closed'], $f['debours_incurred'], $f['owner'], 'OK pour facturation depuis le ' . self::fr($f['ops_closed']));
@@ -752,18 +760,19 @@ final class Engine
             if (($m['state'] ?? '') !== 'draft' || !empty($m['clearance_voided']) || ($m['move_type'] ?? '') !== 'out_invoice') continue;
             $fid = CD::m2oId($m['logistics_file_id'] ?? false);
             $add('drafts', $fid, self::d($m['invoice_date'] ?? null) ?? self::d($m['create_date'] ?? null), (float) ($m['amount_untaxed'] ?? 0),
-                CD::m2oName($m['create_uid'] ?? false), 'Facture émise non confirmée' . (!empty($m['invoice_date']) ? ' du ' . self::fr(self::d($m['invoice_date'])) : ''));
+                CD::m2oName($m['create_uid'] ?? false), 'Facture émise non confirmée' . (!empty($m['invoice_date']) ? ' du ' . self::fr(self::d($m['invoice_date'])) : ''), ['ref' => 'm' . $m['id']]);
         }
 
         $defs = [
             'ready'     => ['Prêts à facturer — aucun blocage', 'Aucun document manquant, aucun retour, approbation ou débours urgent en attente, dernier débours il y a plus de 10 jours, non facturé.', 'Débours à refacturer'],
             'to_bill'   => ['À facturer (clôturés opérations)', 'Dossiers « OK pour facturation » (clôturés pour les opérations) et pas encore facturés. Âge depuis la clôture.', 'Débours à refacturer'],
-            'returned'  => ['Retournés par la facturation', 'Dossiers renvoyés aux opérations par la facturation (statut « réouvert »), avec le motif saisi à la réouverture et la note du dossier au survol. Âge depuis le retour.', 'Débours à refacturer'],
+            'returned'  => ['Retournés par la facturation', 'Dossiers renvoyés aux opérations par la facturation (statut « réouvert »), avec le motif et le commentaire saisis au retour. Âge depuis le retour.', 'Débours à refacturer'],
             'drafts'    => ['Factures émises non confirmées', 'Factures émises dans l\'application de dédouanement et pas encore confirmées en comptabilité. Montant HT.', 'Montant HT'],
-            'advances'  => ['Avances à justifier', 'Avances payées au personnel et pas encore justifiées. Âge depuis le paiement.', 'Avance'],
+            'advances'  => ['Avances à justifier', 'Avances payées au personnel et pas encore justifiées : date et objet de l\'avance. Âge depuis le paiement.', 'Avance'],
             'approvals' => ['Approbations en attente', 'Actions d\'approbation en attente dans l\'application (Mes tâches), avec la personne qui doit agir.', 'Montant'],
             'waiver'    => ['Dérogations documentaires', 'Dossiers travaillés sous dérogation de documents : liste des documents obligatoires encore manquants.', '—'],
             'urgent'    => ['Débours urgents non convertis', 'Débours de catégorie urgente que l\'application signale comme encore à convertir.', 'Montant'],
+            'to_close'  => ['Dossiers à clôturer', 'Dossiers « OK pour facturation » déjà facturés mais pas encore clôturés. Âge depuis la facture.', 'Honoraires facturés'],
             'loss'      => ['Dossiers déficitaires', 'Dossiers facturés sur 12 mois dont la marge nette est négative (honoraires − débours absorbés − part des coûts).', 'Marge nette'],
         ];
         $queues = [];

@@ -13,7 +13,7 @@ use App\Services\Clearance\Rules;
  */
 final class Report
 {
-    public const CACHE = 'clri_v5_'; // v4: Efficacité et délais worklist
+    public const CACHE = 'clri_v6_'; // v4: Efficacité et délais worklist
 
     public static function build(string $from, string $to, bool $refresh = false): array
     {

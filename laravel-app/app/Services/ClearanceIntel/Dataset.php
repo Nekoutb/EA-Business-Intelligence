@@ -42,6 +42,10 @@ final class Dataset
     public array $missingDocs = [];
     /** @var array<int,array{date:string,text:string,by:?string}> file id → latest note returning it from billing */
     public array $billingReturns = [];
+    /** @var array<int,string> reopening id → text typed when the file was sent back */
+    public array $reopenNotes = [];
+    /** @var array<int,string> expense id → its description */
+    public array $expenseDesc = [];
     public array $selection = [];
     public array $warnings = [];
     public array $queryLog = [];
@@ -149,6 +153,28 @@ final class Dataset
         $live = [];
         foreach ($this->files as $id => $f) {
             if (!in_array($f['state'] ?? '', ['done', 'closed', 'cancel', 'imported'], true) && empty($f['date_billed'])) $live[] = (int) $id;
+        }
+        // Free text typed on a re-opening and on a disbursement: the field
+        // name varies by build, so the first one present is used.
+        $pick = function (string $model, array $names) use ($d): ?string {
+            $have = $d->fieldsGet($model);
+            foreach ($names as $n) if (isset($have[$n]) && in_array($have[$n]['type'] ?? '', ['text', 'char', 'html'], true)) return $n;
+            return null;
+        };
+        if ($fld = $pick('logistics.file.reopening', ['note', 'comment', 'comments', 'reason_note', 'reason_text', 'explanation', 'description', 'details', 'motif'])) {
+            foreach ($d->searchAll('logistics.file.reopening', [], ['id', $fld], 're-opening notes') as $r) {
+                $t = trim(preg_replace('/\s+/u', ' ', html_entity_decode(strip_tags((string) ($r[$fld] ?: '')))));
+                if ($t !== '') $this->reopenNotes[(int) $r['id']] = $t;
+            }
+        }
+        if ($fld = $pick('logistics.expense', ['description', 'note', 'memo', 'purpose', 'narration', 'label', 'object', 'reason'])) {
+            $adv = array_keys(array_filter($this->expenses, fn ($e) => \App\Services\Clearance\Rules::isOpenAdvance($e)));
+            foreach (array_chunk($adv, 500) as $ids) {
+                foreach ($d->searchAll('logistics.expense', [['id', 'in', $ids]], ['id', $fld], 'advance descriptions') as $r) {
+                    $t = trim(preg_replace('/\s+/u', ' ', html_entity_decode(strip_tags((string) ($r[$fld] ?: '')))));
+                    if ($t !== '') $this->expenseDesc[(int) $r['id']] = $t;
+                }
+            }
         }
         if (!$live) return;
         foreach (array_chunk($live, 500) as $ids) {

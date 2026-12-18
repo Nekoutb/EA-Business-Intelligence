@@ -40,7 +40,8 @@
     </div>
     <script>
     (function () {
-        const WL = @json($WL), FILE = @json(tenant_url('/clearance/files/'));
+        const WL = @json($WL), FILE = @json(tenant_url('/clearance/files/')), NOTES = @json((object) ($followups ?? [])), POST = @json(tenant_url('/clearance/kpis')), CSRF = @json(csrf_token());
+        let open = null;
         const Q = Object.values(WL.queues), B = WL.buckets;
         const BL = ['0–15 j', '16–30 j', '31–40 j', '41–60 j', '61–70 j', '> 70 j'];
         const LIM = [[0,15],[16,30],[31,40],[41,60],[61,70],[71,1e9]];
@@ -70,18 +71,35 @@
             let r = rowsOf(cur);
             if (bk !== null) r = r.filter(x => x.age !== null && x.age >= LIM[bk][0] && x.age <= LIM[bk][1]);
             const shown = r.slice(0, limit);
-            document.getElementById('wlList').innerHTML = `<thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Dossier</th><th class="${th} text-left">Client</th><th class="${th} text-right">Âge (j)</th><th class="${th} text-right">${esc(q.amount_label)}</th><th class="${th} text-left">Doit agir</th><th class="${th} text-left">Détail / motif</th></tr></thead>`
-                + (shown.length ? shown.map(x => `<tr><td class="${td} font-semibold">${x.file_id ? `<a class="text-brand-700 hover:underline" href="${FILE}${x.file_id}">${esc(x.file)}</a>` : esc(x.file)}</td><td class="${td}">${esc(x.client)}</td>
+            const nc = k => (NOTES[k] || []).length;
+            document.getElementById('wlList').innerHTML = `<thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Dossier</th><th class="${th} text-left">Client</th><th class="${th} text-left">Date</th><th class="${th} text-right">Âge (j)</th><th class="${th} text-right">${esc(q.amount_label)}</th><th class="${th} text-left">Doit agir</th><th class="${th} text-left">Détail / motif</th><th class="${th} text-left">Suivi</th></tr></thead>`
+                + (shown.length ? shown.map(x => `<tr><td class="${td} font-semibold">${x.file_id ? `<a class="text-brand-700 hover:underline" href="${FILE}${x.file_id}">${esc(x.file)}</a>` : esc(x.file)}</td><td class="${td}">${esc(x.client)}</td><td class="${td} whitespace-nowrap">${esc(x.date)}</td>
                     <td class="${td} text-right"><span class="text-[11px] px-1.5 py-0.5 rounded ${rag(x.age)}">${x.age ?? '—'}</span></td><td class="${td} text-right tabular-nums ${x.amount < 0 ? 'text-rose-700' : ''}">${x.amount ? nf(x.amount) : '—'}</td>
-                    <td class="${td}">${esc(x.who)}</td><td class="${td}" ${x.note ? `title="${esc(x.note)}"` : ''}>${esc(x.detail)}${x.note ? ` <span class="text-[#8a8578]">— « ${esc(x.note.slice(0, 90))}${x.note.length > 90 ? '…' : ''} »</span>` : ''}</td></tr>`).join('')
-                : `<tr><td colspan="6" class="${td} text-[#8a8578] py-4">Rien dans cette sélection.</td></tr>`);
+                    <td class="${td}">${esc(x.who)}</td><td class="${td} whitespace-normal">${esc(x.detail)}${x.note ? `<div class="text-[11px] text-[#5b5348] mt-0.5">Commentaire : « ${esc(x.note)} »</div>` : ''}</td>
+                    <td class="${td}"><button type="button" data-n="${esc(x.key)}" class="text-[11px] underline text-brand-700">${nc(x.key) ? nc(x.key) + ' note(s)' : 'Ajouter'}</button></td></tr>`
+                    + (open === x.key ? `<tr><td colspan="8" class="${td} bg-[#faf9f6]"><div class="space-y-1 mb-2">${(NOTES[x.key] || []).map(n => `<div class="text-[12px]"><span class="text-[#8a8578]">${esc(n.at)} · ${esc(n.by)} :</span> ${esc(n.text)}</div>`).join('') || '<div class="text-[12px] text-[#8a8578]">Aucune note de suivi.</div>'}</div>
+                        <div class="flex gap-2"><input id="wlNote" maxlength="2000" class="flex-1 text-[12px] border border-[#e8e4de] rounded-md px-2 py-1" placeholder="Relancé le client, attend la quittance PAD…">
+                        <button type="button" data-save="${esc(x.key)}" data-fid="${x.file_id || ''}" data-fn="${esc(x.file)}" class="text-[12px] border border-[#1e3d44] text-[#1e3d44] rounded-md px-3 py-1">Enregistrer</button></div><div id="wlNoteErr" class="text-[11px] text-rose-700 mt-1"></div></td></tr>` : '')).join('')
+                : `<tr><td colspan="8" class="${td} text-[#8a8578] py-4">Rien dans cette sélection.</td></tr>`);
             document.getElementById('wlMore').innerHTML = r.length > limit ? `${limit} sur ${r.length} affichés · <button type="button" id="wlAll" class="underline">tout afficher</button>` : (bk !== null ? `Tranche ${BL[bk]} — cliquez à nouveau la tranche pour tout voir.` : '');
             const keys = Q.map(q => q.key);
             document.getElementById('wlClients').innerHTML = `<thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Client</th>${Q.map((q, i) => `<th class="${th} text-right" title="${esc(q.label)}">${i + 1}</th>`).join('')}<th class="${th} text-right">Bloqué (FCFA)</th><th class="${th} text-right">Plus ancien (j)</th></tr></thead>`
                 + WL.clients.map(c => `<tr class="cursor-pointer hover:bg-[#faf9f6] ${c.client === client ? 'bg-[#f3efe7]' : ''}" data-c="${esc(c.client)}"><td class="${td}">${esc(c.client)}</td>${keys.map(k => `<td class="${td} text-right tabular-nums ${k === 'loss' && c.n[k] ? 'text-rose-700 font-semibold' : ''}">${c.n[k] || '·'}</td>`).join('')}<td class="${td} text-right tabular-nums">${nf(c.stuck)}</td><td class="${td} text-right">${c.oldest}</td></tr>`).join('');
         }
         document.getElementById('wl').addEventListener('click', e => {
-            const t = e.target.closest('[data-q],[data-b],[data-c],#wlAll'); if (!t) return;
+            const t = e.target.closest('[data-q],[data-b],[data-c],[data-n],[data-save],#wlAll'); if (!t) return;
+            if (t.dataset.save) {
+                const inp = document.getElementById('wlNote'), err = document.getElementById('wlNoteErr'), v = inp.value.trim();
+                if (!v) { err.textContent = 'Saisissez une note d\'abord.'; return; }
+                const fd = new FormData(); fd.append('_token', CSRF); fd.append('row_key', t.dataset.save); fd.append('followup', v);
+                if (t.dataset.fid) fd.append('file_id', t.dataset.fid); fd.append('file_name', t.dataset.fn);
+                t.disabled = true;
+                fetch(POST, {method: 'POST', body: fd, headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}})
+                    .then(r => r.ok ? r.json() : Promise.reject()).then(n => { (NOTES[t.dataset.save] ||= []).push(n); draw(); })
+                    .catch(() => { t.disabled = false; err.textContent = 'Note non enregistrée. Réessayez.'; });
+                return;
+            }
+            if (t.dataset.n) { open = open === t.dataset.n ? null : t.dataset.n; draw(); return; }
             if (t.id === 'wlAll') limit = 1e9;
             else if (t.dataset.q) { cur = t.dataset.q; bk = null; limit = 50; }
             else if (t.dataset.b !== undefined) { bk = bk === +t.dataset.b ? null : +t.dataset.b; limit = 50; }
@@ -91,7 +109,7 @@
         document.getElementById('wlClient').addEventListener('change', e => { client = e.target.value; draw(); });
         document.getElementById('wlCsv').addEventListener('click', () => {
             const q = WL.queues[cur], r = rowsOf(cur);
-            const csv = [['Dossier','Client','Age (j)',q.amount_label,'Doit agir','Detail','Note']].concat(r.map(x => [x.file, x.client, x.age ?? '', x.amount, x.who, x.detail, x.note ?? '']))
+            const csv = [['Dossier','Client','Date','Age (j)',q.amount_label,'Doit agir','Detail','Commentaire','Suivi']].concat(r.map(x => [x.file, x.client, x.date, x.age ?? '', x.amount, x.who, x.detail, x.note ?? '', (NOTES[x.key] || []).map(n => n.at + ' ' + n.by + ': ' + n.text).join(' | ')]))
                 .map(l => l.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';')).join('\n');
             const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], {type: 'text/csv'})); a.download = 'efficacite-' + cur + '.csv'; a.click();
         });

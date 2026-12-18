@@ -45,8 +45,16 @@ class ClearanceIntelController extends Controller
             $error = $e->getMessage();
             \Illuminate\Support\Facades\Log::warning('clearance intelligence failed', ['error' => $error]);
         }
+        $followups = [];
+        if ($page === 'efficiency') {
+            try {
+                foreach (\Illuminate\Support\Facades\DB::table('clri_followups')->where('tenant_id', tenant()->id)->orderBy('id')->get() as $c) {
+                    $followups[$c->row_key][] = ['by' => $c->user_name, 'at' => \Illuminate\Support\Carbon::parse($c->created_at)->format('d/m/Y H:i'), 'text' => $c->body];
+                }
+            } catch (\Throwable $e) { /* table not migrated yet */ }
+        }
         return view('clearance-intel.' . $page, [
-            'page' => $page, 'title' => self::PAGES[$page][1], 'data' => $data, 'error' => $error,
+            'followups' => $followups, 'page' => $page, 'title' => self::PAGES[$page][1], 'data' => $data, 'error' => $error,
             'periodLabel' => $label, 'filter' => $filter, 'canEdit' => $this->canEditTargets(),
         ]);
     }
@@ -71,6 +79,9 @@ class ClearanceIntelController extends Controller
 
     public function saveTargets(Request $request)
     {
+        // Follow-up comment on a worklist line (Efficacité et délais) - posted
+        // here because this is the page's existing POST route.
+        if ($request->has('followup')) return $this->saveFollowup($request);
         abort_unless($this->canEditTargets(), 403, 'Only an administrator can change targets.');
         $out = [];
         foreach ((array) config('clearance_intel.kpis') as $k => $def) {
@@ -94,6 +105,22 @@ class ClearanceIntelController extends Controller
         \App\Services\ClearanceIntel\Targets::forget();
         \App\Models\AuditLog::record('clearance_intel.targets.update', ['keys' => count($out)]);
         return redirect(tenant_url('/clearance/kpis'))->with('flash', ['type' => 'success', 'msg' => 'Targets saved. Every page now measures against them.']);
+    }
+
+    private function saveFollowup(Request $request)
+    {
+        $data = $request->validate([
+            'row_key' => ['required', 'string', 'max:64'], 'followup' => ['required', 'string', 'max:2000'],
+            'file_id' => ['nullable', 'integer'], 'file_name' => ['nullable', 'string', 'max:120'],
+        ]);
+        $u = auth()->user();
+        abort_unless($u, 403);
+        \Illuminate\Support\Facades\DB::table('clri_followups')->insert([
+            'tenant_id' => tenant()->id, 'row_key' => $data['row_key'], 'file_id' => $data['file_id'] ?? null,
+            'file_name' => $data['file_name'] ?? null, 'user_id' => $u->id, 'user_name' => $u->name,
+            'body' => trim($data['followup']), 'created_at' => now(), 'updated_at' => now(),
+        ]);
+        return response()->json(['by' => $u->name, 'at' => now('Africa/Douala')->format('d/m/Y H:i'), 'text' => trim($data['followup'])]);
     }
 
     private function canEditTargets(): bool
