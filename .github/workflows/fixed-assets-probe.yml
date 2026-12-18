@@ -1,4 +1,4 @@
-name: Product revenue probe (tsa, read-only)
+name: Clearance revenue probe (elimelec, read-only)
 
 # Read-only: why the TSA asset register reads empty. Only reads Odoo
 # (search_count / read_group). Changes NOTHING.
@@ -24,16 +24,17 @@ jobs:
           script: |
             cd /var/www/eams/laravel-app
             cat > /tmp/fa_probe.php <<'PHP'
-            $t = \App\Models\Tenant::where('slug', 'transatlanticd')->first();
+            $t = \App\Models\Tenant::where('slug', 'elimelec')->first();
             app(\App\Tenancy\TenantContext::class)->set($t);
             $o = \App\Odoo\OdooFactory::fromConfig();
             $try = function ($label, $fn) { try { echo $label, ': ', json_encode($fn()), "\n"; } catch (\Throwable $e) { echo $label, ' ERROR: ', substr($e->getMessage(), 0, 200), "\n"; } };
-            $ops = new \App\Services\OperationsService($o);
-            foreach (['2026-11', '2026-12'] as $ym) {
-              $f = new \DateTimeImmutable($ym . '-01 00:00:00'); $tt = $f->modify('last day of this month')->setTime(23, 59, 59);
-              $try("scanRevenueBreakdown $ym", function () use ($ops, $f, $tt) { $r = $ops->scanRevenueBreakdown($f, $tt); return ['error' => $r['error'] ?? null, 'cats' => array_map(fn ($c) => $c['count'] ?? null, (array) ($r['categories'] ?? [])), 'keys' => array_keys($r)]; });
-            }
-            $try('registry ops_keys', fn () => array_map(fn ($p) => [$p['key'], $p['ops_key'] ?? null, $p['actuals_source'] ?? null], (array) config('budget_products.products', [])));
+            $try('REVENUE_SOURCE', fn () => config_env('REVENUE_SOURCE', 'invoice'));
+            $flds = (array) $o->callModel('account.move', 'fields_get', ['attributes' => ['type', 'string', 'selection']]);
+            $try('move selection fields', fn () => array_map(fn ($f) => [$f['string'] ?? '', $f['selection'] ?? null], array_filter($flds, fn ($f) => ($f['type'] ?? '') === 'selection' && preg_match('/state|status|issu/i', json_encode($f)))));
+            $try('custom move fields', fn () => array_values(array_filter(array_keys($flds), fn ($k) => preg_match('/clear|logist|issu|x_|legacy/i', $k))));
+            $dom = [['logistics_file_id', '!=', false], ['move_type', 'in', ['out_invoice', 'out_refund']]];
+            $try('clearance invoices by state', fn () => $o->callModel('account.move', 'read_group', ['domain' => $dom, 'fields' => ['amount_untaxed_signed:sum'], 'groupby' => ['state'], 'lazy' => false]));
+            $try('clearance invoices by state+legacy 2026', fn () => $o->callModel('account.move', 'read_group', ['domain' => array_merge($dom, [['invoice_date', '>=', '2026-01-01']]), 'fields' => ['amount_untaxed_signed:sum'], 'groupby' => ['state', 'is_legacy'], 'lazy' => false]));
             PHP
             timeout 300 php artisan tinker --execute="$(cat /tmp/fa_probe.php)" 2>&1 | cut -c1-1500
             rm -f /tmp/fa_probe.php
