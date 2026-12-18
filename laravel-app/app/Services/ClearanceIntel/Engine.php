@@ -801,6 +801,70 @@ final class Engine
         return ['as_of' => $now, 'buckets' => self::WL_BUCKETS, 'queues' => $queues, 'clients' => $clients];
     }
 
+    /**
+     * Time to close (TTC) and the overall delay score, month by month over
+     * the 12 months to $asOf.
+     *  - TTC: days from the file's opening by Customer Service to its
+     *    closing (billed and closed), for files closed in the month.
+     *  - Delay score: average days over target per workflow step completed
+     *    in the month, every step weighted by how many were completed (so it
+     *    equals Σ days late ÷ steps measured). On-time steps count as 0.
+     */
+    public function timeToClose(int $n = 12): array
+    {
+        $end = new \DateTimeImmutable(substr($this->asOf, 0, 7) . '-01');
+        $months = [];
+        for ($i = $n - 1; $i >= 0; $i--) {
+            $m = $end->modify("-{$i} months");
+            $months[$m->format('Y-m')] = ['ym' => $m->format('Y-m'), 'label' => $m->format('m/Y'), 'ttc' => [], 'files' => [],
+                                          'late_sum' => 0.0, 'steps' => 0, 'by_step' => []];
+        }
+        foreach ($this->facts as $f) {
+            if (!$f['closed'] || !$f['opened']) continue;
+            $ym = substr($f['closed'], 0, 7);
+            if (!isset($months[$ym])) continue;
+            $ttc = self::days($f['opened'], $f['closed']);
+            if ($ttc === null || $ttc < 0) continue;
+            $months[$ym]['ttc'][] = $ttc;
+            $months[$ym]['files'][] = ['id' => $f['id'], 'name' => $f['name'], 'client' => $f['client'], 'owner' => $f['owner'],
+                'opened' => self::fr($f['opened']), 'billed' => self::fr($f['billed']), 'closed' => self::fr($f['closed']), 'ttc' => $ttc,
+                'open_to_bill' => $f['open_to_bill'], 'bill_to_close' => $f['billed'] ? self::days($f['billed'], $f['closed']) : null];
+        }
+        foreach ($this->ds->turnaround as $t) {
+            if (empty($t['is_done']) || ($t['target_hours'] ?? false) === false || (float) $t['target_hours'] <= 0) continue;
+            $c = self::d($t['completed'] ?? null);
+            if (!$c || !isset($months[$ym = substr($c, 0, 7)])) continue;
+            $late = max(0.0, (float) ($t['days_taken'] ?? 0) - (float) $t['target_hours'] / 24);
+            $s = (string) ($t['step'] ?? '');
+            $months[$ym]['late_sum'] += $late; $months[$ym]['steps']++;
+            $months[$ym]['by_step'][$s] ??= ['label' => $this->label('clearance.turnaround', 'step', $s), 'n' => 0, 'late' => 0.0, 'late_n' => 0];
+            $months[$ym]['by_step'][$s]['n']++; $months[$ym]['by_step'][$s]['late'] += $late; if ($late > 0) $months[$ym]['by_step'][$s]['late_n']++;
+        }
+        $allLate = 0.0; $allSteps = 0; $allTtc = [];
+        foreach ($months as &$m) {
+            usort($m['files'], fn ($a, $b) => $b['ttc'] <=> $a['ttc']);
+            $m['count'] = count($m['ttc']);
+            $m['avg_ttc'] = self::avg($m['ttc']);
+            $m['median_ttc'] = $m['ttc'] ? Rules::median($m['ttc']) : null;
+            $m['delay_score'] = $m['steps'] ? round($m['late_sum'] / $m['steps'], 1) : null;
+            $rows = [];
+            foreach ($m['by_step'] as $st) {
+                $rows[] = ['label' => $st['label'], 'n' => $st['n'], 'avg_late' => round($st['late'] / $st['n'], 1),
+                           'late_pct' => round(100 * $st['late_n'] / $st['n']), 'weight_pct' => round(100 * $st['n'] / $m['steps']),
+                           'contribution' => round($st['late'] / $m['steps'], 2)];
+            }
+            usort($rows, fn ($a, $b) => $b['contribution'] <=> $a['contribution']);
+            $m['by_step'] = $rows;
+            $allLate += $m['late_sum']; $allSteps += $m['steps']; array_push($allTtc, ...$m['ttc']);
+            unset($m['ttc'], $m['late_sum']);
+        }
+        unset($m);
+        $cur = $months[substr($this->asOf, 0, 7)] ?? null;
+        return ['months' => array_values($months),
+                'score_12m' => $allSteps ? round($allLate / $allSteps, 1) : null, 'ttc_12m' => self::avg($allTtc),
+                'score_month' => $cur['delay_score'] ?? null, 'ttc_month' => $cur['avg_ttc'] ?? null];
+    }
+
     private static function fr(?string $d): string
     {
         return $d ? substr($d, 8, 2) . '/' . substr($d, 5, 2) . '/' . substr($d, 0, 4) : '—';

@@ -13,6 +13,66 @@
         $td = 'px-2 py-1.5 text-[12px] text-[#2d3748]';
         $d1 = fn ($v) => $v === null ? '—' : number_format((float) $v, 1);
     @endphp
+    @php $TT = $data['ttc'] ?? null; @endphp
+    @if ($TT)
+    <div class="{{ $card }} mb-5" id="ttc">
+        <h3 class="{{ $h3 }}">Délai de clôture (TTC) et score de retard global</h3>
+        <p class="text-[11px] text-[#7c7466] mb-3">TTC = jours entre l'ouverture du dossier par le Service Client et sa clôture (facturé et clôturé), pour les dossiers clôturés dans le mois. Score de retard = jours de dépassement moyens par étape du workflow, pondérés par le nombre d'étapes réalisées (une étape dans les délais compte 0). Plus c'est bas, mieux c'est. Cliquez un mois sur le graphique pour son détail.</p>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+            @foreach ([['Score de retard — mois en cours', $TT['score_month'], 'j de retard / étape'], ['Score de retard — 12 mois', $TT['score_12m'], 'j de retard / étape'],
+                       ['TTC moyen — mois en cours', $TT['ttc_month'], 'jours'], ['TTC moyen — 12 mois', $TT['ttc_12m'], 'jours']] as [$l, $v, $u])
+                <div class="rounded-lg bg-[#faf9f6] p-3"><div class="text-[11px] text-[#7c7466]">{{ $l }}</div>
+                    <div class="text-[22px] font-semibold text-[#1e3d44] tabular-nums">{{ $v === null ? '—' : number_format((float) $v, 1, ',', ' ') }}</div>
+                    <div class="text-[11px] text-[#8a8578]">{{ $u }}</div></div>
+            @endforeach
+        </div>
+        <div class="h-64 mb-3"><canvas id="ttcChart" aria-label="TTC et score de retard par mois"></canvas></div>
+        <h4 class="text-[13px] font-semibold text-[#1e3d44]" id="ttcTitle"></h4>
+        <p class="text-[11px] text-[#7c7466] mb-2" id="ttcSum"></p>
+        <div class="grid lg:grid-cols-2 gap-4">
+            <div class="overflow-x-auto"><table class="w-full" id="ttcSteps"></table></div>
+            <div class="overflow-x-auto"><table class="w-full" id="ttcFiles"></table><p class="text-[11px] text-[#8a8578] mt-1" id="ttcMore"></p></div>
+        </div>
+    </div>
+    <script>
+    (function () {
+        const TT = @json($TT), FILE = @json(tenant_url('/clearance/files/'));
+        const M = TT.months, th = 'px-2 py-2 text-[10px] font-semibold uppercase tracking-wide text-[#8a8578]', td = 'px-2 py-1.5 text-[12px] text-[#2d3748] border-t border-[#f1ede5]';
+        const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+        const f1 = v => v === null || v === undefined ? '—' : Number(v).toLocaleString('fr-FR', {maximumFractionDigits: 1});
+        let sel = M.map(m => m.count || m.steps).lastIndexOf(M.map(m => m.count || m.steps).filter(Boolean).pop()); if (sel < 0) sel = M.length - 1;
+        let all = false;
+        function show() {
+            const m = M[sel];
+            document.getElementById('ttcTitle').textContent = 'Mois ' + m.label;
+            document.getElementById('ttcSum').textContent = `${m.count} dossier(s) clôturé(s) · TTC moyen ${f1(m.avg_ttc)} j · médian ${f1(m.median_ttc)} j · score de retard ${f1(m.delay_score)} j sur ${m.steps} étape(s) mesurée(s).`;
+            document.getElementById('ttcSteps').innerHTML = `<thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Étape</th><th class="${th} text-right">Réalisées</th><th class="${th} text-right">Poids</th><th class="${th} text-right">Retard moyen (j)</th><th class="${th} text-right">En retard</th><th class="${th} text-right">Part du score</th></tr></thead>`
+                + (m.by_step.length ? m.by_step.map(s => `<tr><td class="${td}">${esc(s.label)}</td><td class="${td} text-right">${s.n}</td><td class="${td} text-right">${s.weight_pct} %</td><td class="${td} text-right ${s.avg_late > 1 ? 'text-rose-700 font-semibold' : ''}">${f1(s.avg_late)}</td><td class="${td} text-right">${s.late_pct} %</td><td class="${td} text-right">${f1(s.contribution)} j</td></tr>`).join('')
+                : `<tr><td colspan="6" class="${td} text-[#8a8578] py-4">Aucune étape mesurée ce mois.</td></tr>`);
+            const fs = all ? m.files : m.files.slice(0, 15);
+            document.getElementById('ttcFiles').innerHTML = `<thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Dossier</th><th class="${th} text-left">Client</th><th class="${th} text-left">Ouvert</th><th class="${th} text-left">Facturé</th><th class="${th} text-left">Clôturé</th><th class="${th} text-right">TTC (j)</th></tr></thead>`
+                + (fs.length ? fs.map(f => `<tr><td class="${td} font-semibold"><a class="text-brand-700 hover:underline" href="${FILE}${f.id}">${esc(f.name)}</a></td><td class="${td}">${esc(f.client)}</td><td class="${td}">${f.opened}</td><td class="${td}">${f.billed}</td><td class="${td}">${f.closed}</td><td class="${td} text-right font-semibold">${f.ttc}</td></tr>`).join('')
+                : `<tr><td colspan="6" class="${td} text-[#8a8578] py-4">Aucun dossier clôturé ce mois.</td></tr>`);
+            document.getElementById('ttcMore').innerHTML = m.files.length > 15 && !all ? `15 sur ${m.files.length} (les plus longs) · <button type="button" id="ttcAll" class="underline">tout afficher</button>` : '';
+        }
+        document.getElementById('ttc').addEventListener('click', e => { if (e.target.id === 'ttcAll') { all = true; show(); } });
+        function chart() {
+            if (!window.Chart) return setTimeout(chart, 200);
+            new Chart(document.getElementById('ttcChart'), {
+                data: {labels: M.map(m => m.label), datasets: [
+                    {type: 'bar', label: 'TTC moyen (jours)', data: M.map(m => m.avg_ttc), backgroundColor: M.map((m, i) => i === sel ? '#1e3d44' : '#9fb7b3'), yAxisID: 'y', borderRadius: 2},
+                    {type: 'line', label: 'Score de retard (j / étape)', data: M.map(m => m.delay_score), borderColor: '#c0392b', backgroundColor: '#c0392b', yAxisID: 'y1', tension: .3, pointRadius: 3, borderWidth: 2}]},
+                options: {maintainAspectRatio: false, interaction: {mode: 'index', intersect: false},
+                    onClick: (ev, els, c) => { const p = c.getElementsAtEventForMode(ev, 'index', {intersect: false}, false); if (!p.length) return; sel = p[0].index; all = false;
+                        c.data.datasets[0].backgroundColor = M.map((m, i) => i === sel ? '#1e3d44' : '#9fb7b3'); c.update(); show(); },
+                    scales: {y: {beginAtZero: true, title: {display: true, text: 'TTC (j)'}}, y1: {beginAtZero: true, position: 'right', grid: {drawOnChartArea: false}, title: {display: true, text: 'Retard (j)'}}}}
+            });
+        }
+        show(); chart();
+    })();
+    </script>
+    @endif
+
     @php $WL = $data['worklist'] ?? null; @endphp
     @if ($WL)
     <div class="{{ $card }} mb-5" id="wl">
