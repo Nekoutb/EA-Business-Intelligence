@@ -87,10 +87,12 @@ class ClearanceIntelController extends Controller
         if ($request->has('ttc_target')) {
             $v = (float) str_replace([' ', ','], ['', '.'], (string) $request->input('ttc_target'));
             abort_unless(auth()->user() && $v > 0 && $v <= 3650, 422, 'Objectif invalide.');
-            \Illuminate\Support\Facades\DB::table('tenant_settings')->updateOrInsert(
-                ['tenant_id' => tenant()->id, 'key' => 'CLRI_TTC_TARGET'],
-                ['value' => (string) $v, 'updated_at' => now(), 'created_at' => now()]
-            );
+            try {
+                TenantSetting::updateOrCreate(['tenant_id' => tenant()->id, 'key' => 'CLRI_TTC_TARGET'], ['value' => (string) $v]);
+            } catch (\Throwable $e) {
+                report($e);
+                return response()->json(['message' => 'Objectif non enregistré : ' . $e->getMessage()], 500);
+            }
             return response()->json(['target' => $v]);
         }
         abort_unless($this->canEditTargets(), 403, 'Only an administrator can change targets.');

@@ -116,12 +116,12 @@
             if (!(v > 0)) { msg.textContent = 'Saisissez un nombre de jours supérieur à 0.'; msg.className = 'text-[11px] text-rose-700'; return; }
             const fd = new FormData(); fd.append('_token', CSRF); fd.append('ttc_target', v);
             fetch(POST, {method: 'POST', body: fd, headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}})
-                .then(r => r.ok ? r.json() : Promise.reject()).then(() => {
+                .then(r => r.ok ? r.json() : r.json().catch(() => ({})).then(j => Promise.reject(j.message || ('Erreur ' + r.status)))).then(() => {
                     target = v; msg.textContent = 'Objectif enregistré'; msg.className = 'text-[11px] text-emerald-700'; tiles();
                     if (tChart) { const c = P.map(p => p.avg_ttc !== null && p.avg_ttc > target ? '#E24B4A' : '#639922');
                         tChart.data.datasets[1].data = tChart.data.labels.map(() => target); tChart.data.datasets[0].pointBorderColor = c;
                         tChart.data.datasets[0].pointBackgroundColor = c.map((x, i) => P[i].count > 0 && P[i].count < 5 ? '#ffffff' : x); tChart.update(); }
-                }).catch(() => { msg.textContent = 'Objectif non enregistré. Réessayez.'; msg.className = 'text-[11px] text-rose-700'; });
+                }).catch(m => { msg.textContent = typeof m === 'string' ? m : 'Objectif non enregistré. Réessayez.'; msg.className = 'text-[11px] text-rose-700'; });
         });
         tiles(); panels(); charts();
     })();
