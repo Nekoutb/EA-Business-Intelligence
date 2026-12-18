@@ -65,17 +65,18 @@
             const gap = ttcWin === null ? null : ttcWin - target;
             const top = DW.steps[0];
             document.getElementById('ttcHead').textContent = `Délai de clôture : ${dur(ttcWin)} ${DW.daily ? 'sur le mois' : 'sur 12 mois'}, objectif ${dur(target)}.` + (top && top.contribution > 0 ? ` Le retard vient surtout de « ${top.label} ».` : '');
-            const t = (l, v, sub, cls) => `<div class="rounded-lg bg-[#faf9f6] p-3"><div class="text-[11px] text-[#7c7466]">${l}</div><div class="text-[22px] font-semibold text-[#1e3d44] tabular-nums">${v}</div><div class="text-[11px] ${cls || 'text-[#8a8578]'}">${sub}</div></div>`;
+            const t = (l, v, sub, bg, fg, cls) => `<div class="rounded-lg p-3" style="background:${bg}"><div class="text-[11px]" style="color:${fg}">${l}</div><div class="text-[22px] font-semibold tabular-nums" style="color:${fg}">${v}</div><div class="text-[11px] ${cls || ''}" style="${cls ? '' : 'color:' + fg}">${sub}</div></div>`;
+            const over = gap !== null && gap > 0;
             document.getElementById('ttcTiles').innerHTML =
-                t(DW.daily ? 'Délai de clôture — mois filtré' : 'Délai de clôture — 12 mois', dur(ttcWin), gap === null ? '—' : (gap > 0 ? '▲ ' + dur(gap) + ' au-dessus de l\'objectif' : '▼ ' + dur(-gap) + ' sous l\'objectif'), gap > 0 ? 'text-rose-700' : 'text-emerald-700')
-                + (last.count ? t('Délai de clôture — mois en cours', dur(last.avg_ttc), prev && prev.avg_ttc !== null ? 'mois précédent : ' + dur(prev.avg_ttc) : '') : t('Délai de clôture — mois en cours', '<span class="text-[15px]">Aucun dossier clôturé</span>', prev && prev.avg_ttc !== null ? 'mois précédent : ' + dur(prev.avg_ttc) : ''))
-                + t('Retard moyen par étape — période', dur(DW.score), DW.measured + ' étape(s) mesurée(s)')
-                + t('Montant bloqué (files d\'attente)', nf(stuck / 1e6) + ' M', 'FCFA, hors dossiers déficitaires');
+                t(DW.daily ? 'Délai de clôture — mois filtré' : 'Délai de clôture — 12 mois', dur(ttcWin), gap === null ? '—' : (over ? '▲ ' + dur(gap) + ' au-dessus de l\'objectif' : '▼ ' + dur(-gap) + ' sous l\'objectif'), over ? '#FCEBEB' : '#EAF3DE', over ? '#791F1F' : '#27500A')
+                + t('Délai de clôture — mois en cours', last.count ? dur(last.avg_ttc) : '<span class="text-[15px]">Aucun dossier clôturé</span>', prev && prev.avg_ttc !== null ? 'mois précédent : ' + dur(prev.avg_ttc) : '', '#E1F5EE', '#085041')
+                + t('Retard moyen par étape — période', dur(DW.score), DW.measured + ' étape(s) mesurée(s)', '#FAEEDA', '#633806')
+                + t('Montant bloqué (files d\'attente)', nf(stuck / 1e6) + ' M', 'FCFA, hors dossiers déficitaires', '#EEEDFE', '#3C3489');
         }
         function panels() {
             const max = Math.max(...DW.steps.map(s => s.contribution), 0.0001);
             document.getElementById('ttcSteps').innerHTML = DW.steps.length ? DW.steps.slice(0, 10).map((s, i) => `<div class="grid grid-cols-[1fr_auto] gap-2 items-center text-[12px] my-1.5" title="${s.n} étape(s), ${s.late_pct} % en retard, retard moyen ${dur(s.avg_late)}">
-                <div><div class="text-[#2d3748] leading-tight">${esc(s.label)}</div><div class="h-3 rounded mt-0.5" style="width:${Math.max(2, 100 * s.contribution / max)}%;background:${i === 0 ? '#A32D2D' : '#F09595'}"></div></div>
+                <div><div class="text-[#2d3748] leading-tight">${esc(s.label)}</div><div class="h-3 rounded mt-0.5" style="width:${Math.max(2, 100 * s.contribution / max)}%;background:${['#D85A30', '#F0997B', '#F0997B', '#F5C4B3'][Math.min(i, 3)]}"></div></div>
                 <div class="text-right tabular-nums w-24"><div class="font-semibold">${dur(s.contribution)}</div><div class="text-[10px] text-[#8a8578]">moy. ${dur(s.avg_late)}</div></div></div>`).join('')
                 : '<p class="text-[12px] text-[#8a8578]">Aucune étape mesurée sur la période.</p>';
             const C = ['#3B6D11', '#97C459', '#EF9F27', '#D85A30', '#E24B4A', '#791F1F'];
@@ -96,14 +97,16 @@
             const labels = P.map(p => p.label), small = P.map(p => p.count > 0 && p.count < 5);
             tChart = new Chart(document.getElementById('ttcChart'), {type: 'line',
                 data: {labels, datasets: [
-                    {label: 'Délai de clôture', data: P.map(p => p.avg_ttc), borderColor: '#1e3d44', backgroundColor: '#1e3d44', borderWidth: 3, tension: .3, spanGaps: true,
-                     pointRadius: 4, pointBackgroundColor: small.map(s => s ? '#ffffff' : '#1e3d44'), pointBorderWidth: 2},
-                    {label: 'Objectif', data: labels.map(() => target), borderColor: '#A32D2D', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, fill: 'end', backgroundColor: 'rgba(226,75,74,0.07)'}]},
+                    {label: 'Délai de clôture', data: P.map(p => p.avg_ttc), borderColor: '#0F6E56', backgroundColor: 'rgba(159,225,203,0.45)', fill: 'origin', borderWidth: 3, tension: .3, spanGaps: true,
+                     pointRadius: 5, pointBorderWidth: 2,
+                     pointBorderColor: P.map(p => p.avg_ttc !== null && p.avg_ttc > target ? '#E24B4A' : '#639922'),
+                     pointBackgroundColor: P.map((p, i) => small[i] ? '#ffffff' : (p.avg_ttc !== null && p.avg_ttc > target ? '#E24B4A' : '#639922'))},
+                    {label: 'Objectif', data: labels.map(() => target), borderColor: '#E24B4A', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, fill: 'end', backgroundColor: 'rgba(252,235,235,0.55)'}]},
                 options: {maintainAspectRatio: false, interaction: {mode: 'index', intersect: false},
                     plugins: {legend: {display: false}, tooltip: {callbacks: {label: c => c.datasetIndex ? 'Objectif : ' + dur(c.raw) : 'Délai de clôture : ' + dur(c.raw), afterBody: it => { const p = P[it[0].dataIndex]; return p.count + ' dossier(s) clôturé(s)' + (p.median_ttc !== null && p.median_ttc !== undefined ? ' · médiane ' + dur(p.median_ttc) : '') + (p.count && p.count < 5 ? ' · peu de dossiers, à lire avec prudence' : ''); }}}},
                     scales: {y: {beginAtZero: true, title: {display: true, text: 'jours'}}}}});
             new Chart(document.getElementById('delayChart'), {type: 'line',
-                data: {labels, datasets: [{label: 'Retard moyen par étape', data: P.map(p => p.delay_score), borderColor: '#c0392b', backgroundColor: '#c0392b', borderWidth: 2, tension: .3, pointRadius: 3, spanGaps: true}]},
+                data: {labels, datasets: [{label: 'Retard moyen par étape', data: P.map(p => p.delay_score), borderColor: '#BA7517', backgroundColor: 'rgba(250,199,117,0.5)', fill: 'origin', pointBackgroundColor: '#BA7517', borderWidth: 2.5, tension: .3, pointRadius: 3, spanGaps: true}]},
                 options: {maintainAspectRatio: false, plugins: {legend: {display: false}, tooltip: {callbacks: {label: c => 'Retard moyen : ' + dur(c.raw) + ' · ' + P[c.dataIndex].steps + ' étape(s)'}}},
                     scales: {y: {beginAtZero: true, ticks: {callback: v => dur(v)}}}}});
         }
@@ -115,7 +118,9 @@
             fetch(POST, {method: 'POST', body: fd, headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}})
                 .then(r => r.ok ? r.json() : Promise.reject()).then(() => {
                     target = v; msg.textContent = 'Objectif enregistré'; msg.className = 'text-[11px] text-emerald-700'; tiles();
-                    if (tChart) { tChart.data.datasets[1].data = tChart.data.labels.map(() => target); tChart.update(); }
+                    if (tChart) { const c = P.map(p => p.avg_ttc !== null && p.avg_ttc > target ? '#E24B4A' : '#639922');
+                        tChart.data.datasets[1].data = tChart.data.labels.map(() => target); tChart.data.datasets[0].pointBorderColor = c;
+                        tChart.data.datasets[0].pointBackgroundColor = c.map((x, i) => P[i].count > 0 && P[i].count < 5 ? '#ffffff' : x); tChart.update(); }
                 }).catch(() => { msg.textContent = 'Objectif non enregistré. Réessayez.'; msg.className = 'text-[11px] text-rose-700'; });
         });
         tiles(); panels(); charts();
