@@ -13,37 +13,112 @@
         $td = 'px-2 py-1.5 text-[12px] text-[#2d3748]';
         $d1 = fn ($v) => $v === null ? '—' : number_format((float) $v, 1);
     @endphp
-    @php $TT = $data['ttc'] ?? null; @endphp
-    @if ($TT)
+    @php $TT = $data['ttc'] ?? null; $DW = $data['delay_window'] ?? null; @endphp
+    @if ($TT && $DW)
     <div class="{{ $card }} mb-5" id="ttc">
-        <h3 class="{{ $h3 }}">Délai de clôture (TTC) et score de retard global</h3>
-        <p class="text-[11px] text-[#7c7466] mb-3">TTC = jours entre l'ouverture du dossier par le Service Client et sa clôture (facturé et clôturé), pour les dossiers clôturés dans le mois. Score de retard = jours de dépassement moyens par étape du workflow, pondérés par le nombre d'étapes réalisées (une étape dans les délais compte 0). Plus c'est bas, mieux c'est. Survolez un mois pour ses valeurs.</p>
-        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
-            @foreach ([['Score de retard — mois en cours', $TT['score_month'], 'j de retard / étape'], ['Score de retard — 12 mois', $TT['score_12m'], 'j de retard / étape'],
-                       ['TTC moyen — mois en cours', $TT['ttc_month'], 'jours'], ['TTC moyen — 12 mois', $TT['ttc_12m'], 'jours']] as [$l, $v, $u])
-                <div class="rounded-lg bg-[#faf9f6] p-3"><div class="text-[11px] text-[#7c7466]">{{ $l }}</div>
-                    <div class="text-[22px] font-semibold text-[#1e3d44] tabular-nums">{{ $v === null ? '—' : number_format((float) $v, 1, ',', ' ') }}</div>
-                    <div class="text-[11px] text-[#8a8578]">{{ $u }}</div></div>
-            @endforeach
+        <div class="flex flex-wrap items-start justify-between gap-3 mb-1">
+            <div>
+                <h3 class="{{ $h3 }}">Délai de clôture et retard par étape</h3>
+                <p class="text-[15px] font-semibold text-[#1e3d44] mt-1" id="ttcHead"></p>
+            </div>
+            <form id="ttcForm" class="flex items-center gap-2 text-[12px]">
+                <label for="ttcTarget" class="text-[#7c7466]">Objectif de délai de clôture</label>
+                <input id="ttcTarget" type="number" min="0.1" step="0.5" value="{{ rtrim(rtrim(number_format($ttcTarget ?? 45, 1, '.', ''), '0'), '.') }}" class="w-20 border border-[#e8e4de] rounded-md px-2 py-1 text-right">
+                <span class="text-[#7c7466]">jours</span>
+                <button type="submit" class="border border-[#1e3d44] text-[#1e3d44] rounded-md px-2 py-1">Enregistrer</button>
+                <span id="ttcSaved" class="text-[11px] text-[#7c7466]"></span>
+            </form>
         </div>
-        <div class="h-64 mb-3"><canvas id="ttcChart" aria-label="TTC et score de retard par mois"></canvas></div>
+        <p class="text-[11px] text-[#7c7466] mb-3">Délai de clôture = jours entre l'ouverture du dossier par le Service Client et sa clôture (facturé et clôturé). Retard moyen par étape = jours de dépassement par étape du workflow, une étape dans les délais comptant 0. Plus bas = mieux. <span id="ttcMode"></span></p>
+        <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4" id="ttcTiles"></div>
+        <div class="text-[12px] font-semibold text-[#1e3d44]">Délai de clôture</div>
+        <div class="h-60 mb-3"><canvas id="ttcChart" aria-label="Délai de clôture"></canvas></div>
+        <div class="text-[12px] font-semibold text-[#1e3d44]">Retard moyen par étape</div>
+        <div class="h-32 mb-4"><canvas id="delayChart" aria-label="Retard moyen par étape"></canvas></div>
+        <div class="grid lg:grid-cols-2 gap-6">
+            <div>
+                <h4 class="text-[13px] font-semibold text-[#1e3d44]">Où se perdent les jours</h4>
+                <p class="text-[11px] text-[#7c7466] mb-2">Part de chaque étape dans le retard total de la période ({{ \Illuminate\Support\Carbon::parse($DW['from'])->format('d/m/Y') }} – {{ \Illuminate\Support\Carbon::parse($DW['to'])->format('d/m/Y') }}), avec son retard moyen.</p>
+                <div id="ttcSteps"></div>
+            </div>
+            <div>
+                <h4 class="text-[13px] font-semibold text-[#1e3d44]">Files d'attente, triées par montant bloqué</h4>
+                <p class="text-[11px] text-[#7c7466] mb-2">Ancienneté : <span style="color:#3B6D11">■</span> 0–15 j <span style="color:#97C459">■</span> 16–30 <span style="color:#EF9F27">■</span> 31–40 <span style="color:#D85A30">■</span> 41–60 <span style="color:#E24B4A">■</span> 61–70 <span style="color:#791F1F">■</span> &gt; 70 j · cliquez pour la liste.</p>
+                <div id="ttcQueues"></div>
+            </div>
+        </div>
     </div>
     <script>
     (function () {
-        const TT = @json($TT), M = TT.months;
-        function chart() {
-            if (!window.Chart) return setTimeout(chart, 200);
-            new Chart(document.getElementById('ttcChart'), {
-                type: 'line',
-                data: {labels: M.map(m => m.label), datasets: [
-                    {label: 'TTC moyen (jours)', data: M.map(m => m.avg_ttc), borderColor: '#1e3d44', backgroundColor: '#1e3d44', yAxisID: 'y', tension: .3, pointRadius: 4, borderWidth: 3, spanGaps: true},
-                    {label: 'Score de retard (j / étape)', data: M.map(m => m.delay_score), borderColor: '#c0392b', backgroundColor: '#c0392b', yAxisID: 'y1', tension: .3, pointRadius: 3, borderWidth: 2, borderDash: [5, 4], spanGaps: true}]},
-                options: {maintainAspectRatio: false, interaction: {mode: 'index', intersect: false},
-                    plugins: {tooltip: {callbacks: {afterBody: items => { const m = M[items[0].dataIndex]; return m.count + ' dossier(s) clôturé(s)'; }}}},
-                    scales: {y: {beginAtZero: true, title: {display: true, text: 'TTC (jours)'}}, y1: {beginAtZero: true, position: 'right', grid: {drawOnChartArea: false}, title: {display: true, text: 'Retard (j / étape)'}}}}
-            });
+        const TT = @json($TT), DW = @json($DW), WLQ = @json(array_values(($data['worklist']['queues'] ?? []))), POST = @json(tenant_url('/clearance/kpis')), CSRF = @json(csrf_token());
+        let target = {{ (float) ($ttcTarget ?? 45) }};
+        const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+        const dur = v => v === null || v === undefined ? '—' : (Math.abs(v) < 1 ? Math.round(v * 24) + ' h' : Number(v).toLocaleString('fr-FR', {maximumFractionDigits: 1}) + ' j');
+        const nf = v => Math.round(v).toLocaleString('fr-FR');
+        const avgOf = pts => { let s = 0, n = 0; pts.forEach(p => { if (p.avg_ttc !== null) { s += p.avg_ttc * p.count; n += p.count; } }); return n ? s / n : null; };
+        const P = DW.daily ? DW.points.filter(p => !p.future) : TT.months.map(m => ({label: m.label, avg_ttc: m.avg_ttc, median_ttc: m.median_ttc, count: m.count, delay_score: m.delay_score, steps: m.steps}));
+        const ttcWin = DW.daily ? avgOf(P) : TT.ttc_12m, last = TT.months[TT.months.length - 1], prev = TT.months[TT.months.length - 2];
+        const stuck = WLQ.filter(q => q.key !== 'loss').reduce((s, q) => s + Math.max(0, q.amount), 0);
+        document.getElementById('ttcMode').textContent = DW.daily ? 'Vue journalière du mois (dimanches exclus).' : 'Vue mensuelle sur 12 mois — filtrez un mois pour la vue journalière.';
+        let tChart;
+        function tiles() {
+            const gap = ttcWin === null ? null : ttcWin - target;
+            const top = DW.steps[0];
+            document.getElementById('ttcHead').textContent = `Délai de clôture : ${dur(ttcWin)} ${DW.daily ? 'sur le mois' : 'sur 12 mois'}, objectif ${dur(target)}.` + (top && top.contribution > 0 ? ` Le retard vient surtout de « ${top.label} ».` : '');
+            const t = (l, v, sub, cls) => `<div class="rounded-lg bg-[#faf9f6] p-3"><div class="text-[11px] text-[#7c7466]">${l}</div><div class="text-[22px] font-semibold text-[#1e3d44] tabular-nums">${v}</div><div class="text-[11px] ${cls || 'text-[#8a8578]'}">${sub}</div></div>`;
+            document.getElementById('ttcTiles').innerHTML =
+                t(DW.daily ? 'Délai de clôture — mois filtré' : 'Délai de clôture — 12 mois', dur(ttcWin), gap === null ? '—' : (gap > 0 ? '▲ ' + dur(gap) + ' au-dessus de l\'objectif' : '▼ ' + dur(-gap) + ' sous l\'objectif'), gap > 0 ? 'text-rose-700' : 'text-emerald-700')
+                + (last.count ? t('Délai de clôture — mois en cours', dur(last.avg_ttc), prev && prev.avg_ttc !== null ? 'mois précédent : ' + dur(prev.avg_ttc) : '') : t('Délai de clôture — mois en cours', '<span class="text-[15px]">Aucun dossier clôturé</span>', prev && prev.avg_ttc !== null ? 'mois précédent : ' + dur(prev.avg_ttc) : ''))
+                + t('Retard moyen par étape — période', dur(DW.score), DW.measured + ' étape(s) mesurée(s)')
+                + t('Montant bloqué (files d\'attente)', nf(stuck / 1e6) + ' M', 'FCFA, hors dossiers déficitaires');
         }
-        chart();
+        function panels() {
+            const max = Math.max(...DW.steps.map(s => s.contribution), 0.0001);
+            document.getElementById('ttcSteps').innerHTML = DW.steps.length ? DW.steps.slice(0, 10).map((s, i) => `<div class="grid grid-cols-[1fr_auto] gap-2 items-center text-[12px] my-1.5" title="${s.n} étape(s), ${s.late_pct} % en retard, retard moyen ${dur(s.avg_late)}">
+                <div><div class="text-[#2d3748] leading-tight">${esc(s.label)}</div><div class="h-3 rounded mt-0.5" style="width:${Math.max(2, 100 * s.contribution / max)}%;background:${i === 0 ? '#A32D2D' : '#F09595'}"></div></div>
+                <div class="text-right tabular-nums w-24"><div class="font-semibold">${dur(s.contribution)}</div><div class="text-[10px] text-[#8a8578]">moy. ${dur(s.avg_late)}</div></div></div>`).join('')
+                : '<p class="text-[12px] text-[#8a8578]">Aucune étape mesurée sur la période.</p>';
+            const C = ['#3B6D11', '#97C459', '#EF9F27', '#D85A30', '#E24B4A', '#791F1F'];
+            const qs = WLQ.filter(q => q.key !== 'loss' && q.count).sort((a, b) => b.amount - a.amount);
+            document.getElementById('ttcQueues').innerHTML = qs.length ? qs.map(q => { const tot = q.buckets.reduce((a, b) => a + b, 0) || 1;
+                return `<button type="button" data-goq="${q.key}" class="w-full grid grid-cols-[170px_1fr_70px_40px] gap-2 items-center text-[12px] my-1.5 text-left hover:bg-[#faf9f6] rounded">
+                    <span class="leading-tight">${esc(q.label)}</span><span class="flex h-3 rounded overflow-hidden">${q.buckets.map((n, i) => n ? `<span style="width:${100 * n / tot}%;background:${C[i]}"></span>` : '').join('')}</span>
+                    <span class="text-right tabular-nums">${q.amount_label !== '—' ? nf(q.amount / 1e6) + ' M' : '—'}</span><span class="text-right tabular-nums text-[#7c7466]">${q.count}</span></button>`; }).join('')
+                : '<p class="text-[12px] text-[#8a8578]">Rien en attente.</p>';
+        }
+        document.getElementById('ttcQueues').addEventListener('click', e => {
+            const b = e.target.closest('[data-goq]'); if (!b) return;
+            const tile = document.querySelector('#wlTiles [data-q="' + b.dataset.goq + '"]');
+            if (tile) { tile.click(); document.getElementById('wl').scrollIntoView({behavior: 'smooth'}); }
+        });
+        function charts() {
+            if (!window.Chart) return setTimeout(charts, 200);
+            const labels = P.map(p => p.label), small = P.map(p => p.count > 0 && p.count < 5);
+            tChart = new Chart(document.getElementById('ttcChart'), {type: 'line',
+                data: {labels, datasets: [
+                    {label: 'Délai de clôture', data: P.map(p => p.avg_ttc), borderColor: '#1e3d44', backgroundColor: '#1e3d44', borderWidth: 3, tension: .3, spanGaps: true,
+                     pointRadius: 4, pointBackgroundColor: small.map(s => s ? '#ffffff' : '#1e3d44'), pointBorderWidth: 2},
+                    {label: 'Objectif', data: labels.map(() => target), borderColor: '#A32D2D', borderDash: [6, 4], borderWidth: 1.5, pointRadius: 0, fill: 'end', backgroundColor: 'rgba(226,75,74,0.07)'}]},
+                options: {maintainAspectRatio: false, interaction: {mode: 'index', intersect: false},
+                    plugins: {legend: {display: false}, tooltip: {callbacks: {label: c => c.datasetIndex ? 'Objectif : ' + dur(c.raw) : 'Délai de clôture : ' + dur(c.raw), afterBody: it => { const p = P[it[0].dataIndex]; return p.count + ' dossier(s) clôturé(s)' + (p.median_ttc !== null && p.median_ttc !== undefined ? ' · médiane ' + dur(p.median_ttc) : '') + (p.count && p.count < 5 ? ' · peu de dossiers, à lire avec prudence' : ''); }}}},
+                    scales: {y: {beginAtZero: true, title: {display: true, text: 'jours'}}}}});
+            new Chart(document.getElementById('delayChart'), {type: 'line',
+                data: {labels, datasets: [{label: 'Retard moyen par étape', data: P.map(p => p.delay_score), borderColor: '#c0392b', backgroundColor: '#c0392b', borderWidth: 2, tension: .3, pointRadius: 3, spanGaps: true}]},
+                options: {maintainAspectRatio: false, plugins: {legend: {display: false}, tooltip: {callbacks: {label: c => 'Retard moyen : ' + dur(c.raw) + ' · ' + P[c.dataIndex].steps + ' étape(s)'}}},
+                    scales: {y: {beginAtZero: true, ticks: {callback: v => dur(v)}}}}});
+        }
+        document.getElementById('ttcForm').addEventListener('submit', e => {
+            e.preventDefault();
+            const v = parseFloat(String(document.getElementById('ttcTarget').value).replace(',', '.')), msg = document.getElementById('ttcSaved');
+            if (!(v > 0)) { msg.textContent = 'Saisissez un nombre de jours supérieur à 0.'; msg.className = 'text-[11px] text-rose-700'; return; }
+            const fd = new FormData(); fd.append('_token', CSRF); fd.append('ttc_target', v);
+            fetch(POST, {method: 'POST', body: fd, headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}})
+                .then(r => r.ok ? r.json() : Promise.reject()).then(() => {
+                    target = v; msg.textContent = 'Objectif enregistré'; msg.className = 'text-[11px] text-emerald-700'; tiles();
+                    if (tChart) { tChart.data.datasets[1].data = tChart.data.labels.map(() => target); tChart.update(); }
+                }).catch(() => { msg.textContent = 'Objectif non enregistré. Réessayez.'; msg.className = 'text-[11px] text-rose-700'; });
+        });
+        tiles(); panels(); charts();
     })();
     </script>
     @endif

@@ -13,7 +13,7 @@ use App\Services\Clearance\Rules;
  */
 final class Report
 {
-    public const CACHE = 'clri_v8_'; // v4: Efficacité et délais worklist
+    public const CACHE = 'clri_v9_'; // v4: Efficacité et délais worklist
 
     public static function build(string $from, string $to, bool $refresh = false): array
     {
@@ -64,6 +64,7 @@ final class Report
             'forecast' => $fc,
             'worklist' => $e->worklist(),
             'ttc' => $e->timeToClose(),
+            'delay_window' => $e->delayWindow($from, $to),
             'files' => array_values($e->facts),
             'headcount_source' => $ds->headcountByMonth ? 'Productivity settings' : 'employee profiles',
             'warnings' => $ds->warnings,

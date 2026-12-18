@@ -53,8 +53,10 @@ class ClearanceIntelController extends Controller
                 }
             } catch (\Throwable $e) { /* table not migrated yet */ }
         }
+        $ttcTarget = 45.0;
+        try { $v = TenantSetting::where('tenant_id', tenant()->id)->where('key', 'CLRI_TTC_TARGET')->value('value'); if (is_numeric($v)) $ttcTarget = (float) $v; } catch (\Throwable $e) {}
         return view('clearance-intel.' . $page, [
-            'followups' => $followups, 'page' => $page, 'title' => self::PAGES[$page][1], 'data' => $data, 'error' => $error,
+            'ttcTarget' => $ttcTarget, 'followups' => $followups, 'page' => $page, 'title' => self::PAGES[$page][1], 'data' => $data, 'error' => $error,
             'periodLabel' => $label, 'filter' => $filter, 'canEdit' => $this->canEditTargets(),
         ]);
     }
@@ -82,6 +84,15 @@ class ClearanceIntelController extends Controller
         // Follow-up comment on a worklist line (Efficacité et délais) - posted
         // here because this is the page's existing POST route.
         if ($request->has('followup')) return $this->saveFollowup($request);
+        if ($request->has('ttc_target')) {
+            $v = (float) str_replace([' ', ','], ['', '.'], (string) $request->input('ttc_target'));
+            abort_unless(auth()->user() && $v > 0 && $v <= 3650, 422, 'Objectif invalide.');
+            \Illuminate\Support\Facades\DB::table('tenant_settings')->updateOrInsert(
+                ['tenant_id' => tenant()->id, 'key' => 'CLRI_TTC_TARGET'],
+                ['value' => (string) $v, 'updated_at' => now(), 'created_at' => now()]
+            );
+            return response()->json(['target' => $v]);
+        }
         abort_unless($this->canEditTargets(), 403, 'Only an administrator can change targets.');
         $out = [];
         foreach ((array) config('clearance_intel.kpis') as $k => $def) {

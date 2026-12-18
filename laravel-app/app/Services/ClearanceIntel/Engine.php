@@ -879,6 +879,58 @@ final class Engine
                 'score_month' => $cur['delay_score'] ?? null, 'ttc_month' => $cur['avg_ttc'] ?? null];
     }
 
+    /**
+     * The same two measures for the filter window: one point per day
+     * (Sundays left out) when the window sits inside one month, and the
+     * delay broken down by workflow step over the whole window.
+     */
+    public function delayWindow(string $from, string $to): array
+    {
+        $to = min($to, $this->asOf);
+        $daily = substr($from, 0, 7) === substr($to, 0, 7);
+        $days = [];
+        if ($daily) {
+            $d = new \DateTimeImmutable(substr($from, 0, 7) . '-01');
+            $last = $d->modify('last day of this month')->format('Y-m-d');
+            for (; $d->format('Y-m-d') <= $last; $d = $d->modify('+1 day')) {
+                if ($d->format('N') === '7') continue;
+                $days[$d->format('Y-m-d')] = ['date' => $d->format('Y-m-d'), 'label' => $d->format('d/m'), 'ttc' => [], 'late' => 0.0, 'steps' => 0,
+                                              'future' => $d->format('Y-m-d') > $this->asOf];
+            }
+            foreach ($this->facts as $f) {
+                if (!$f['closed'] || !$f['opened'] || !isset($days[$f['closed']])) continue;
+                $t = self::days($f['opened'], $f['closed']);
+                if ($t !== null && $t >= 0) $days[$f['closed']]['ttc'][] = $t;
+            }
+        }
+        $by = []; $sum = 0.0; $n = 0;
+        foreach ($this->ds->turnaround as $t) {
+            if (empty($t['is_done']) || ($t['target_hours'] ?? false) === false || (float) $t['target_hours'] <= 0) continue;
+            $c = self::d($t['completed'] ?? null);
+            if (!$c || $c < $from || $c > $to) continue;
+            $late = max(0.0, (float) ($t['days_taken'] ?? 0) - (float) $t['target_hours'] / 24);
+            $s = (string) ($t['step'] ?? '');
+            $by[$s] ??= ['label' => $this->label('clearance.turnaround', 'step', $s), 'n' => 0, 'late' => 0.0, 'late_n' => 0];
+            $by[$s]['n']++; $by[$s]['late'] += $late; if ($late > 0) $by[$s]['late_n']++;
+            $sum += $late; $n++;
+            if (isset($days[$c])) { $days[$c]['late'] += $late; $days[$c]['steps']++; }
+        }
+        $steps = [];
+        foreach ($by as $b) {
+            $steps[] = ['label' => $b['label'], 'n' => $b['n'], 'avg_late' => round($b['late'] / $b['n'], 2),
+                        'late_pct' => round(100 * $b['late_n'] / $b['n']), 'contribution' => $n ? round($b['late'] / $n, 2) : 0];
+        }
+        usort($steps, fn ($a, $b) => $b['contribution'] <=> $a['contribution']);
+        $points = [];
+        foreach ($days as $d) {
+            $points[] = ['date' => $d['date'], 'label' => $d['label'], 'future' => $d['future'], 'count' => count($d['ttc']),
+                         'avg_ttc' => self::avg($d['ttc']), 'median_ttc' => $d['ttc'] ? Rules::median($d['ttc']) : null,
+                         'delay_score' => $d['steps'] ? round($d['late'] / $d['steps'], 2) : null, 'steps' => $d['steps']];
+        }
+        return ['daily' => $daily, 'from' => $from, 'to' => $to, 'points' => $points, 'steps' => $steps,
+                'score' => $n ? round($sum / $n, 2) : null, 'measured' => $n];
+    }
+
     private static function fr(?string $d): string
     {
         return $d ? substr($d, 8, 2) . '/' . substr($d, 5, 2) . '/' . substr($d, 0, 4) : '—';
