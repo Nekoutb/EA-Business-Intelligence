@@ -29,7 +29,7 @@ return [
         'journal_id', 'state', 'originating_team', 'date_requested', 'date_submitted', 'date_approved',
         'date_settlement_submitted', 'date_settlement_approved', 'date_settled', 'date_documents_submitted',
         'date_justification_submitted', 'date_justified', 'date_cancelled', 'cancel_reason', 'reassign_file_id',
-        'recharge_amount', 'is_billed', 'is_legacy', 'category_is_urgent', 'justification_required',
+        'recharge_amount', 'is_billed', 'is_legacy', 'category_is_urgent', 'can_convert_urgent', 'justification_required',
         'approved_by_id', 'settled_by_id', 'create_uid', 'settlement_submitted_by_id', 'settlement_approved_by_id',
         'cancel_requested_by_id', 'cancelled_by_id', 'date_cancel_requested',
     ],

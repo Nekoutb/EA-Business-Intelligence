@@ -658,15 +658,6 @@ final class Engine
     /** Aging brackets of the worklist (days): ≤15, 16–30, 31–40, 41–60, 61–70, >70. */
     public const WL_BUCKETS = [15, 30, 40, 60, 70];
 
-    /** Return-note keywords → reason category (estimated, the note itself is always shown). */
-    public const RETURN_REASONS = [
-        'Montant / tarif'      => ['montant', 'tarif', 'prix', 'taux', 'amount', 'rate', 'magasinage', 'erreur de calcul'],
-        'Document manquant'    => ['document', 'pièce', 'piece', 'quittance', 'justificatif', 'manquant', 'bl ', 'facture fournisseur'],
-        'Client / tiers'       => ['client', 'destinataire', 'consignee', 'adresse', 'niu', 'raison sociale'],
-        'Débours'              => ['débours', 'debours', 'dépense', 'avance'],
-        'Taxes / TVA'          => ['tva', 'taxe', 'tax', 'précompte'],
-    ];
-
     /**
      * Efficacité et délais — what is stuck now, file by file: nine queues
      * (each row: file, client, age in days, amount, who must act, detail),
@@ -683,7 +674,11 @@ final class Engine
             $rows[] = $extra + ['q' => $q, 'file_id' => $fid, 'file' => $f['name'] ?? '—', 'client' => $f['client'] ?? '—',
                 'age' => $since ? self::days($since, $now) : null, 'amount' => round($amt), 'who' => $who ?: '—', 'detail' => $detail];
         };
-        $live = fn ($f) => !$f['billed'] && !in_array($f['state'], ['done', 'closed', 'cancel', 'imported'], true);
+        // Live = not yet billed per the file's own billing status (a file
+        // returned by billing is "reopened" even if an earlier invoice exists).
+        $live = fn ($f) => !in_array((string) ($this->ds->files[$f['id']]['billing_status'] ?? ''), ['billed'], true)
+            && ($f['state'] !== 'done' || ($this->ds->files[$f['id']]['billing_status'] ?? '') === 'reopened')
+            && !in_array($f['state'], ['cancel', 'imported'], true);
 
         // Open actions by file (approvals, urgent débours) — they block billing.
         $approvals = []; $kinds = $this->ds->selection['clearance.task.kind'] ?? [];
@@ -706,10 +701,8 @@ final class Engine
                 $add('advances', $fid, self::d($e['date_settled'] ?? null), (float) ($e['amount'] ?? 0),
                     CD::m2oName($e['employee_id'] ?? false), ($e['name'] ?? '') . ' · ' . ($stLabel[$st] ?? $st));
             }
-            // Provisional rule: an urgent débours is "converted" once it is
-            // justified or billed; until then it stays in the queue.
-            if (!empty($e['category_is_urgent']) && empty($e['is_billed']) && empty($e['date_justified'])
-                && !preg_match('/convert|justif|done|billed/i', $st . ' ' . ($stLabel[$st] ?? ''))) {
+            // Urgent débours still to convert into a regular one (elite_clearance's own flag).
+            if (!empty($e['category_is_urgent']) && !empty($e['can_convert_urgent'])) {
                 $urgent[$fid] = true;
                 $add('urgent', $fid, self::d($e['date_requested'] ?? null), (float) ($e['amount'] ?? 0),
                     CD::m2oName($e['employee_id'] ?? false) ?: CD::m2oName($e['create_uid'] ?? false),
@@ -717,6 +710,11 @@ final class Engine
             }
         }
 
+        $lastReopen = [];
+        foreach ($this->ds->reopenings as $r) {
+            $fid = CD::m2oId($r['file_id'] ?? false);
+            if ($fid && (!isset($lastReopen[$fid]) || (string) $r['date'] > (string) $lastReopen[$fid]['date'])) $lastReopen[$fid] = $r;
+        }
         foreach ($F as $id => $f) {
             if (!$live($f)) {
                 if ($f['net'] !== null && $f['net'] < 0 && $f['billed'] && self::days($f['billed'], $now) <= 365) {
@@ -725,16 +723,21 @@ final class Engine
                 }
                 continue;
             }
-            $ret = $this->ds->billingReturns[$id] ?? null;
+            $raw = $this->ds->files[$id] ?? [];
+            $bs = (string) ($raw['billing_status'] ?? '');
             $miss = $this->ds->missingDocs[$id] ?? [];
-            if ($ret && (!$f['ops_closed'] || $ret['date'] >= $f['ops_closed'])) {
-                $cat = 'Autre';
-                foreach (self::RETURN_REASONS as $c => $words) {
-                    foreach ($words as $w) if (mb_stripos($ret['text'], $w) !== false) { $cat = $c; break 2; }
-                }
-                $add('returned', $id, $ret['date'], $f['debours_incurred'], $ret['by'] ?? $f['owner'], $cat . ' (estimé)', ['note' => mb_substr($ret['text'], 0, 300)]);
-            } elseif ($f['state'] === 'ops_closed') {
-                $add('to_bill', $id, $f['ops_closed'], $f['debours_incurred'], $f['owner'], 'Clôturé opérations le ' . self::fr($f['ops_closed']));
+            $ret = null;
+            if ($bs === 'reopened') {
+                $ro = $lastReopen[$id] ?? null;
+                $note = $this->ds->billingReturns[$id] ?? null;
+                $why = $ro ? CD::m2oName($ro['reason_id'] ?? false) : CD::m2oName($raw['last_reopen_reason_id'] ?? false);
+                $ret = $ro ? self::d($ro['date'] ?? null) : ($note['date'] ?? null);
+                $add('returned', $id, $ret, $f['debours_incurred'], $f['owner'],
+                    ($why && $why !== '—' ? $why : 'Motif non renseigné') . ($ro ? ' · par ' . CD::m2oName($ro['user_id'] ?? false) : ''),
+                    $note ? ['note' => mb_substr($note['text'], 0, 300)] : []);
+                $ret = $ret ?? true;
+            } elseif ($f['state'] === 'ops_closed' && $bs === 'not_billed') {
+                $add('to_bill', $id, $f['ops_closed'], $f['debours_incurred'], $f['owner'], 'OK pour facturation depuis le ' . self::fr($f['ops_closed']));
             }
             if (in_array('waived', $f['flags'], true) && $miss) {
                 $add('waiver', $id, $f['opened'], 0, $f['owner'], count($miss) . ' manquant(s) : ' . implode(', ', $miss));
@@ -754,13 +757,13 @@ final class Engine
 
         $defs = [
             'ready'     => ['Prêts à facturer — aucun blocage', 'Aucun document manquant, aucun retour, approbation ou débours urgent en attente, dernier débours il y a plus de 10 jours, non facturé.', 'Débours à refacturer'],
-            'to_bill'   => ['À facturer (clôturés opérations)', 'Dossiers clôturés pour les opérations et pas encore facturés. Âge depuis la clôture.', 'Débours à refacturer'],
-            'returned'  => ['Retournés par la facturation', 'Dossiers renvoyés aux opérations pour erreur. Motif estimé d\'après la note de retour (texte complet au survol). Âge depuis le retour.', 'Débours à refacturer'],
+            'to_bill'   => ['À facturer (clôturés opérations)', 'Dossiers « OK pour facturation » (clôturés pour les opérations) et pas encore facturés. Âge depuis la clôture.', 'Débours à refacturer'],
+            'returned'  => ['Retournés par la facturation', 'Dossiers renvoyés aux opérations par la facturation (statut « réouvert »), avec le motif saisi à la réouverture et la note du dossier au survol. Âge depuis le retour.', 'Débours à refacturer'],
             'drafts'    => ['Factures émises non confirmées', 'Factures émises dans l\'application de dédouanement et pas encore confirmées en comptabilité. Montant HT.', 'Montant HT'],
             'advances'  => ['Avances à justifier', 'Avances payées au personnel et pas encore justifiées. Âge depuis le paiement.', 'Avance'],
             'approvals' => ['Approbations en attente', 'Actions d\'approbation en attente dans l\'application (Mes tâches), avec la personne qui doit agir.', 'Montant'],
             'waiver'    => ['Dérogations documentaires', 'Dossiers travaillés sous dérogation de documents : liste des documents obligatoires encore manquants.', '—'],
-            'urgent'    => ['Débours urgents non convertis', 'Débours de catégorie urgente ni justifiés ni refacturés (règle provisoire, à confirmer).', 'Montant'],
+            'urgent'    => ['Débours urgents non convertis', 'Débours de catégorie urgente que l\'application signale comme encore à convertir.', 'Montant'],
             'loss'      => ['Dossiers déficitaires', 'Dossiers facturés sur 12 mois dont la marge nette est négative (honoraires − débours absorbés − part des coûts).', 'Marge nette'],
         ];
         $queues = [];
