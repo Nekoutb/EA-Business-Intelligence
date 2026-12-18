@@ -38,6 +38,10 @@ final class Dataset
     public array $closedBy = [];
     /** @var array<int,array> refusals from the chatter: kind expense|payment, date, by [uid,name], expense id */
     public array $rejections = [];
+    /** @var array<int,string[]> file id → mandatory documents not received */
+    public array $missingDocs = [];
+    /** @var array<int,array{date:string,text:string,by:?string}> file id → latest note returning it from billing */
+    public array $billingReturns = [];
     public array $selection = [];
     public array $warnings = [];
     public array $queryLog = [];
@@ -101,6 +105,7 @@ final class Dataset
         }
 
         $s->loadActors($d, $asOf);
+        $s->loadWorklist($d, $asOf);
 
         // Headcount: Productivity settings when switched on, else employee profiles.
         $y = (int) substr($asOf, 0, 4);
@@ -129,6 +134,41 @@ final class Dataset
         $s->warnings = $d->warnings;
         $s->queryLog = $d->queryLog;
         return $s;
+    }
+
+    /** Phrases of a note that sends a file back from billing to operations. */
+    public const BILLING_RETURN = ['retourné', 'retour facturation', 'renvoyé', 'returned to operations', 'returned by billing', 'sent back'];
+
+    /**
+     * Worklist inputs (Efficacité et délais): mandatory documents still
+     * missing on live files, and the latest note returning each unbilled
+     * file from billing (its text is the reason shown to the manager).
+     */
+    private function loadWorklist(ClearanceData $d, string $asOf): void
+    {
+        $live = [];
+        foreach ($this->files as $id => $f) {
+            if (!in_array($f['state'] ?? '', ['done', 'closed', 'cancel', 'imported'], true) && empty($f['date_billed'])) $live[] = (int) $id;
+        }
+        if (!$live) return;
+        foreach (array_chunk($live, 500) as $ids) {
+            foreach ($d->searchAll('logistics.file.document', [['file_id', 'in', $ids], ['is_mandatory', '=', true], ['received', '=', false]],
+                         ['file_id', 'document_type_id'], 'missing documents') as $r) {
+                if ($fid = ClearanceData::m2oId($r['file_id'] ?? false)) $this->missingDocs[$fid][] = ClearanceData::m2oName($r['document_type_id'] ?? false) ?: '—';
+            }
+        }
+        $since = (new \DateTimeImmutable($asOf))->modify('-1 year')->format('Y-m-d') . ' 00:00:00';
+        $dom = [['model', '=', 'logistics.file'], ['date', '>=', $since]];
+        for ($i = 1; $i < count(self::BILLING_RETURN); $i++) $dom[] = '|';
+        foreach (self::BILLING_RETURN as $p) $dom[] = ['body', 'ilike', $p];
+        $liveSet = array_flip($live);
+        foreach ($d->searchAll('mail.message', $dom, ['res_id', 'date', 'author_id', 'body'], 'billing returns', 'date') as $m) {
+            $fid = (int) $m['res_id'];
+            if (!isset($liveSet[$fid])) continue;
+            $this->billingReturns[$fid] = ['date' => substr((string) $m['date'], 0, 10),
+                'text' => trim(preg_replace('/\s+/u', ' ', html_entity_decode(strip_tags((string) $m['body'])))),
+                'by' => ClearanceData::m2oName($m['author_id'] ?? false) ?: null];
+        }
     }
 
     /** Refusal notes on a disbursement, by what was refused (elite_clearance's own wording). */

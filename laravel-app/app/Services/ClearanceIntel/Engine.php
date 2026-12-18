@@ -655,6 +655,145 @@ final class Engine
         ];
     }
 
+    /** Aging brackets of the worklist (days): ≤15, 16–30, 31–40, 41–60, 61–70, >70. */
+    public const WL_BUCKETS = [15, 30, 40, 60, 70];
+
+    /** Return-note keywords → reason category (estimated, the note itself is always shown). */
+    public const RETURN_REASONS = [
+        'Montant / tarif'      => ['montant', 'tarif', 'prix', 'taux', 'amount', 'rate', 'magasinage', 'erreur de calcul'],
+        'Document manquant'    => ['document', 'pièce', 'piece', 'quittance', 'justificatif', 'manquant', 'bl ', 'facture fournisseur'],
+        'Client / tiers'       => ['client', 'destinataire', 'consignee', 'adresse', 'niu', 'raison sociale'],
+        'Débours'              => ['débours', 'debours', 'dépense', 'avance'],
+        'Taxes / TVA'          => ['tva', 'taxe', 'tax', 'précompte'],
+    ];
+
+    /**
+     * Efficacité et délais — what is stuck now, file by file: nine queues
+     * (each row: file, client, age in days, amount, who must act, detail),
+     * the aging of each queue and a per-client summary. Live snapshot as
+     * of today, independent of the period filter.
+     */
+    public function worklist(): array
+    {
+        $now = $this->asOf;
+        $F = $this->facts;
+        $rows = []; $notes = [];
+        $add = function (string $q, ?int $fid, ?string $since, float $amt, string $who, string $detail, array $extra = []) use (&$rows, $F, $now) {
+            $f = $fid ? ($F[$fid] ?? null) : null;
+            $rows[] = $extra + ['q' => $q, 'file_id' => $fid, 'file' => $f['name'] ?? '—', 'client' => $f['client'] ?? '—',
+                'age' => $since ? self::days($since, $now) : null, 'amount' => round($amt), 'who' => $who ?: '—', 'detail' => $detail];
+        };
+        $live = fn ($f) => !$f['billed'] && !in_array($f['state'], ['done', 'closed', 'cancel', 'imported'], true);
+
+        // Open actions by file (approvals, urgent débours) — they block billing.
+        $approvals = []; $kinds = $this->ds->selection['clearance.task.kind'] ?? [];
+        foreach ($this->ds->tasks as $t) {
+            $k = (string) ($t['kind'] ?? '');
+            if ($k === 'ongoing_file' || !preg_match('/approv|valid/i', $k . ' ' . ($kinds[$k] ?? ''))) continue;
+            $fid = CD::m2oId($t['file_id'] ?? false);
+            if ($fid) $approvals[$fid] = true;
+            $add('approvals', $fid, self::d($t['date_landed'] ?? null), (float) ($t['amount'] ?? 0),
+                CD::m2oName($t['holder_user_id'] ?? false), $kinds[$k] ?? $k);
+        }
+        $urgent = []; $lastDebours = []; $stLabel = $this->ds->selection['logistics.expense.state'] ?? [];
+        foreach ($this->ds->expenses as $e) {
+            $fid = CD::m2oId($e['file_id'] ?? false);
+            $st = (string) ($e['state'] ?? '');
+            if ($st === 'cancel' || !$fid) continue;
+            $last = self::d($e['date_settled'] ?? null) ?? self::d($e['date_approved'] ?? null) ?? self::d($e['date_requested'] ?? null);
+            if ($last && (!isset($lastDebours[$fid]) || $last > $lastDebours[$fid])) $lastDebours[$fid] = $last;
+            if (Rules::isOpenAdvance($e)) {
+                $add('advances', $fid, self::d($e['date_settled'] ?? null), (float) ($e['amount'] ?? 0),
+                    CD::m2oName($e['employee_id'] ?? false), ($e['name'] ?? '') . ' · ' . ($stLabel[$st] ?? $st));
+            }
+            // Provisional rule: an urgent débours is "converted" once it is
+            // justified or billed; until then it stays in the queue.
+            if (!empty($e['category_is_urgent']) && empty($e['is_billed']) && empty($e['date_justified'])
+                && !preg_match('/convert|justif|done|billed/i', $st . ' ' . ($stLabel[$st] ?? ''))) {
+                $urgent[$fid] = true;
+                $add('urgent', $fid, self::d($e['date_requested'] ?? null), (float) ($e['amount'] ?? 0),
+                    CD::m2oName($e['employee_id'] ?? false) ?: CD::m2oName($e['create_uid'] ?? false),
+                    CD::m2oName($e['category_id'] ?? false) . ' · ' . ($stLabel[$st] ?? $st));
+            }
+        }
+
+        foreach ($F as $id => $f) {
+            if (!$live($f)) {
+                if ($f['net'] !== null && $f['net'] < 0 && $f['billed'] && self::days($f['billed'], $now) <= 365) {
+                    $add('loss', $id, $f['billed'], $f['net'], $f['owner'], 'Honoraires ' . number_format($f['fees'], 0, ',', ' ')
+                        . ' · coûts ' . number_format((float) $f['overhead'], 0, ',', ' ') . ($f['undercharge'] > 0.5 ? ' · débours absorbés' : ''));
+                }
+                continue;
+            }
+            $ret = $this->ds->billingReturns[$id] ?? null;
+            $miss = $this->ds->missingDocs[$id] ?? [];
+            if ($ret && (!$f['ops_closed'] || $ret['date'] >= $f['ops_closed'])) {
+                $cat = 'Autre';
+                foreach (self::RETURN_REASONS as $c => $words) {
+                    foreach ($words as $w) if (mb_stripos($ret['text'], $w) !== false) { $cat = $c; break 2; }
+                }
+                $add('returned', $id, $ret['date'], $f['debours_incurred'], $ret['by'] ?? $f['owner'], $cat . ' (estimé)', ['note' => mb_substr($ret['text'], 0, 300)]);
+            } elseif ($f['state'] === 'ops_closed') {
+                $add('to_bill', $id, $f['ops_closed'], $f['debours_incurred'], $f['owner'], 'Clôturé opérations le ' . self::fr($f['ops_closed']));
+            }
+            if (in_array('waived', $f['flags'], true) && $miss) {
+                $add('waiver', $id, $f['opened'], 0, $f['owner'], count($miss) . ' manquant(s) : ' . implode(', ', $miss));
+            }
+            $ld = $lastDebours[$id] ?? null;
+            if (in_array($f['state'], ['ops_closed', 'in_progress'], true) && !$miss && !$ret && empty($approvals[$id]) && empty($urgent[$id])
+                && $ld && self::days($ld, $now) > 10) {
+                $add('ready', $id, $ld, $f['debours_incurred'], $f['owner'], 'Dernier débours le ' . self::fr($ld) . ' · aucun blocage');
+            }
+        }
+        foreach ($this->ds->moves as $m) {
+            if (($m['state'] ?? '') !== 'draft' || !empty($m['clearance_voided']) || ($m['move_type'] ?? '') !== 'out_invoice') continue;
+            $fid = CD::m2oId($m['logistics_file_id'] ?? false);
+            $add('drafts', $fid, self::d($m['invoice_date'] ?? null) ?? self::d($m['create_date'] ?? null), (float) ($m['amount_untaxed'] ?? 0),
+                CD::m2oName($m['create_uid'] ?? false), 'Facture émise non confirmée' . (!empty($m['invoice_date']) ? ' du ' . self::fr(self::d($m['invoice_date'])) : ''));
+        }
+
+        $defs = [
+            'ready'     => ['Prêts à facturer — aucun blocage', 'Aucun document manquant, aucun retour, approbation ou débours urgent en attente, dernier débours il y a plus de 10 jours, non facturé.', 'Débours à refacturer'],
+            'to_bill'   => ['À facturer (clôturés opérations)', 'Dossiers clôturés pour les opérations et pas encore facturés. Âge depuis la clôture.', 'Débours à refacturer'],
+            'returned'  => ['Retournés par la facturation', 'Dossiers renvoyés aux opérations pour erreur. Motif estimé d\'après la note de retour (texte complet au survol). Âge depuis le retour.', 'Débours à refacturer'],
+            'drafts'    => ['Factures émises non confirmées', 'Factures émises dans l\'application de dédouanement et pas encore confirmées en comptabilité. Montant HT.', 'Montant HT'],
+            'advances'  => ['Avances à justifier', 'Avances payées au personnel et pas encore justifiées. Âge depuis le paiement.', 'Avance'],
+            'approvals' => ['Approbations en attente', 'Actions d\'approbation en attente dans l\'application (Mes tâches), avec la personne qui doit agir.', 'Montant'],
+            'waiver'    => ['Dérogations documentaires', 'Dossiers travaillés sous dérogation de documents : liste des documents obligatoires encore manquants.', '—'],
+            'urgent'    => ['Débours urgents non convertis', 'Débours de catégorie urgente ni justifiés ni refacturés (règle provisoire, à confirmer).', 'Montant'],
+            'loss'      => ['Dossiers déficitaires', 'Dossiers facturés sur 12 mois dont la marge nette est négative (honoraires − débours absorbés − part des coûts).', 'Marge nette'],
+        ];
+        $queues = [];
+        foreach ($defs as $q => [$label, $def, $amtLabel]) {
+            $r = array_values(array_filter($rows, fn ($x) => $x['q'] === $q));
+            usort($r, fn ($a, $b) => (($b['age'] ?? -1) * max(1, abs($b['amount']))) <=> (($a['age'] ?? -1) * max(1, abs($a['amount']))));
+            $b = array_fill(0, count(self::WL_BUCKETS) + 1, 0); $missing = 0; $oldest = null;
+            foreach ($r as $x) {
+                if ($x['age'] === null) { $missing++; continue; }
+                $i = 0; while ($i < count(self::WL_BUCKETS) && $x['age'] > self::WL_BUCKETS[$i]) $i++;
+                $b[$i]++; $oldest = max($oldest ?? 0, $x['age']);
+            }
+            $queues[$q] = ['key' => $q, 'label' => $label, 'definition' => $def, 'amount_label' => $amtLabel, 'count' => count($r),
+                'amount' => array_sum(array_column($r, 'amount')), 'oldest' => $oldest, 'buckets' => $b, 'no_date' => $missing,
+                'files' => count(array_unique(array_filter(array_column($r, 'file_id')))), 'rows' => $r];
+        }
+        $clients = [];
+        foreach ($rows as $x) {
+            $c = $x['client'];
+            $clients[$c] ??= ['client' => $c, 'n' => array_fill_keys(array_keys($defs), 0), 'stuck' => 0.0, 'oldest' => 0];
+            $clients[$c]['n'][$x['q']]++;
+            if ($x['q'] !== 'loss') $clients[$c]['stuck'] += max(0, $x['amount']);
+            $clients[$c]['oldest'] = max($clients[$c]['oldest'], (int) $x['age']);
+        }
+        usort($clients, fn ($a, $b) => $b['stuck'] <=> $a['stuck']);
+        return ['as_of' => $now, 'buckets' => self::WL_BUCKETS, 'queues' => $queues, 'clients' => $clients];
+    }
+
+    private static function fr(?string $d): string
+    {
+        return $d ? substr($d, 8, 2) . '/' . substr($d, 5, 2) . '/' . substr($d, 0, 4) : '—';
+    }
+
     private function ageBuckets(array $rows): array
     {
         $b = ['0–7 days' => 0, '8–15 days' => 0, '16–30 days' => 0, '31–60 days' => 0, 'over 60 days' => 0];

@@ -13,7 +13,7 @@ use App\Services\Clearance\Rules;
  */
 final class Report
 {
-    public const CACHE = 'clri_v3_'; // v3: closings, refusals and invoice columns per staff member
+    public const CACHE = 'clri_v4_'; // v4: Efficacité et délais worklist
 
     public static function build(string $from, string $to, bool $refresh = false): array
     {
@@ -62,6 +62,7 @@ final class Report
             'breakdowns' => $e->breakdowns($from, $to),
             'trends' => $e->trends($to),
             'forecast' => $fc,
+            'worklist' => $e->worklist(),
             'files' => array_values($e->facts),
             'headcount_source' => $ds->headcountByMonth ? 'Productivity settings' : 'employee profiles',
             'warnings' => $ds->warnings,

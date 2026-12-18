@@ -13,6 +13,95 @@
         $td = 'px-2 py-1.5 text-[12px] text-[#2d3748]';
         $d1 = fn ($v) => $v === null ? '—' : number_format((float) $v, 1);
     @endphp
+    @php $WL = $data['worklist'] ?? null; @endphp
+    @if ($WL)
+    <div class="{{ $card }} mb-5" id="wl">
+        <div class="flex flex-wrap items-baseline justify-between gap-2 mb-3">
+            <div>
+                <h3 class="{{ $h3 }}">Ce qui bloque maintenant — dossier par dossier</h3>
+                <p class="text-[11px] text-[#7c7466]">Situation au {{ \Illuminate\Support\Carbon::parse($WL['as_of'])->format('d/m/Y') }} (données extraites {{ $data['extracted'] }}), indépendante du filtre de période. Cliquez une tuile, une tranche d'âge, puis un dossier pour son détail.</p>
+            </div>
+            <div class="flex gap-2 items-center">
+                <select id="wlClient" class="text-[12px] border border-[#e8e4de] rounded-md px-2 py-1"><option value="">Tous les clients</option>@foreach ($WL['clients'] as $c)<option>{{ $c['client'] }}</option>@endforeach</select>
+                <button type="button" id="wlCsv" class="text-[12px] border border-[#e8e4de] rounded-md px-2 py-1 hover:bg-[#faf9f6]">Exporter (CSV)</button>
+            </div>
+        </div>
+        <div id="wlTiles" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2 mb-1"></div>
+        <p class="text-[10px] text-[#8a8578] mb-4">Couleur selon le plus ancien : vert ≤ 15 j · orange 16–40 j · rouge &gt; 40 j. Survolez une tuile pour sa définition.</p>
+        <h4 class="text-[13px] font-semibold text-[#1e3d44]" id="wlTitle"></h4>
+        <p class="text-[11px] text-[#7c7466] mb-2" id="wlDef"></p>
+        <div class="overflow-x-auto mb-3"><table class="w-full" id="wlAge"></table></div>
+        <div class="overflow-x-auto"><table class="w-full" id="wlList"></table></div>
+        <p class="text-[11px] text-[#8a8578] mt-1" id="wlMore"></p>
+
+        <h4 class="text-[13px] font-semibold text-[#1e3d44] mt-5 mb-1">Synthèse par client</h4>
+        <p class="text-[11px] text-[#7c7466] mb-2">Nombre d'éléments par file d'attente. Cliquez un client pour filtrer la page.</p>
+        <div class="overflow-x-auto"><table class="w-full" id="wlClients"></table></div>
+    </div>
+    <script>
+    (function () {
+        const WL = @json($WL), FILE = @json(tenant_url('/clearance/files/'));
+        const Q = Object.values(WL.queues), B = WL.buckets;
+        const BL = ['0–15 j', '16–30 j', '31–40 j', '41–60 j', '61–70 j', '> 70 j'];
+        const LIM = [[0,15],[16,30],[31,40],[41,60],[61,70],[71,1e9]];
+        const nf = v => Math.round(v).toLocaleString('fr-FR');
+        const esc = t => String(t ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+        const rag = a => a === null ? 'bg-slate-100 text-slate-600' : a > 40 ? 'bg-rose-50 text-rose-700' : a > 15 ? 'bg-amber-50 text-amber-700' : 'bg-emerald-50 text-emerald-700';
+        const th = 'px-2 py-2 text-[10px] font-semibold uppercase tracking-wide text-[#8a8578]', td = 'px-2 py-1.5 text-[12px] text-[#2d3748] border-t border-[#f1ede5]';
+        let cur = Q.find(q => q.count) ? Q.find(q => q.count).key : Q[0].key, bk = null, client = '', limit = 50;
+        const rowsOf = q => WL.queues[q].rows.filter(r => !client || r.client === client);
+        function stats(q) {
+            const r = rowsOf(q), b = [0,0,0,0,0,0]; let old = null, nd = 0, amt = 0;
+            r.forEach(x => { amt += x.amount; if (x.age === null) { nd++; return; } let i = 0; while (i < B.length && x.age > B[i]) i++; b[i]++; old = Math.max(old ?? 0, x.age); });
+            return {n: r.length, amt, old, b, nd};
+        }
+        function draw() {
+            document.getElementById('wlTiles').innerHTML = Q.map((q, i) => { const s = stats(q.key);
+                return `<button type="button" data-q="${q.key}" title="${esc(q.definition)}" class="text-left rounded-lg border p-2.5 ${q.key === cur ? 'border-[#1e3d44] ring-1 ring-[#1e3d44]' : 'border-[#e8e4de] hover:bg-[#faf9f6]'}">
+                    <div class="text-[11px] text-[#7c7466] leading-tight min-h-[28px]">${i + 1} · ${esc(q.label)}</div>
+                    <div class="text-[20px] font-semibold text-[#1e3d44] tabular-nums">${s.n}</div>
+                    <div class="text-[11px] text-[#7c7466] tabular-nums">${q.amount_label !== '—' ? nf(s.amt) + ' FCFA' : '&nbsp;'}</div>
+                    <span class="inline-block mt-1 text-[10px] px-1.5 py-0.5 rounded ${rag(s.old)}">${s.n ? (s.old === null ? 'date manquante' : 'plus ancien ' + s.old + ' j') : 'rien en attente'}</span></button>`; }).join('');
+            const q = WL.queues[cur], s = stats(cur);
+            document.getElementById('wlTitle').textContent = q.label + (client ? ' — ' + client : '');
+            document.getElementById('wlDef').textContent = q.definition;
+            document.getElementById('wlAge').innerHTML = `<thead class="bg-[#faf9f6]"><tr>${BL.map(l => `<th class="${th} text-right">${l}</th>`).join('')}${s.nd ? `<th class="${th} text-right">Date manquante</th>` : ''}<th class="${th} text-right">Total</th></tr></thead>
+                <tr>${s.b.map((n, i) => `<td class="${td} text-right tabular-nums"><button type="button" data-b="${i}" class="${bk === i ? 'font-bold underline' : ''} ${i >= 3 && n ? 'text-rose-700' : ''} hover:underline">${n}</button></td>`).join('')}${s.nd ? `<td class="${td} text-right">${s.nd}</td>` : ''}<td class="${td} text-right font-semibold">${s.n}</td></tr>`;
+            let r = rowsOf(cur);
+            if (bk !== null) r = r.filter(x => x.age !== null && x.age >= LIM[bk][0] && x.age <= LIM[bk][1]);
+            const shown = r.slice(0, limit);
+            document.getElementById('wlList').innerHTML = `<thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Dossier</th><th class="${th} text-left">Client</th><th class="${th} text-right">Âge (j)</th><th class="${th} text-right">${esc(q.amount_label)}</th><th class="${th} text-left">Doit agir</th><th class="${th} text-left">Détail / motif</th></tr></thead>`
+                + (shown.length ? shown.map(x => `<tr><td class="${td} font-semibold">${x.file_id ? `<a class="text-brand-700 hover:underline" href="${FILE}${x.file_id}">${esc(x.file)}</a>` : esc(x.file)}</td><td class="${td}">${esc(x.client)}</td>
+                    <td class="${td} text-right"><span class="text-[11px] px-1.5 py-0.5 rounded ${rag(x.age)}">${x.age ?? '—'}</span></td><td class="${td} text-right tabular-nums ${x.amount < 0 ? 'text-rose-700' : ''}">${x.amount ? nf(x.amount) : '—'}</td>
+                    <td class="${td}">${esc(x.who)}</td><td class="${td}" ${x.note ? `title="${esc(x.note)}"` : ''}>${esc(x.detail)}${x.note ? ` <span class="text-[#8a8578]">— « ${esc(x.note.slice(0, 90))}${x.note.length > 90 ? '…' : ''} »</span>` : ''}</td></tr>`).join('')
+                : `<tr><td colspan="6" class="${td} text-[#8a8578] py-4">Rien dans cette sélection.</td></tr>`);
+            document.getElementById('wlMore').innerHTML = r.length > limit ? `${limit} sur ${r.length} affichés · <button type="button" id="wlAll" class="underline">tout afficher</button>` : (bk !== null ? `Tranche ${BL[bk]} — cliquez à nouveau la tranche pour tout voir.` : '');
+            const keys = Q.map(q => q.key);
+            document.getElementById('wlClients').innerHTML = `<thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Client</th>${Q.map((q, i) => `<th class="${th} text-right" title="${esc(q.label)}">${i + 1}</th>`).join('')}<th class="${th} text-right">Bloqué (FCFA)</th><th class="${th} text-right">Plus ancien (j)</th></tr></thead>`
+                + WL.clients.map(c => `<tr class="cursor-pointer hover:bg-[#faf9f6] ${c.client === client ? 'bg-[#f3efe7]' : ''}" data-c="${esc(c.client)}"><td class="${td}">${esc(c.client)}</td>${keys.map(k => `<td class="${td} text-right tabular-nums ${k === 'loss' && c.n[k] ? 'text-rose-700 font-semibold' : ''}">${c.n[k] || '·'}</td>`).join('')}<td class="${td} text-right tabular-nums">${nf(c.stuck)}</td><td class="${td} text-right">${c.oldest}</td></tr>`).join('');
+        }
+        document.getElementById('wl').addEventListener('click', e => {
+            const t = e.target.closest('[data-q],[data-b],[data-c],#wlAll'); if (!t) return;
+            if (t.id === 'wlAll') limit = 1e9;
+            else if (t.dataset.q) { cur = t.dataset.q; bk = null; limit = 50; }
+            else if (t.dataset.b !== undefined) { bk = bk === +t.dataset.b ? null : +t.dataset.b; limit = 50; }
+            else { client = client === t.dataset.c ? '' : t.dataset.c; document.getElementById('wlClient').value = client; }
+            draw();
+        });
+        document.getElementById('wlClient').addEventListener('change', e => { client = e.target.value; draw(); });
+        document.getElementById('wlCsv').addEventListener('click', () => {
+            const q = WL.queues[cur], r = rowsOf(cur);
+            const csv = [['Dossier','Client','Age (j)',q.amount_label,'Doit agir','Detail','Note']].concat(r.map(x => [x.file, x.client, x.age ?? '', x.amount, x.who, x.detail, x.note ?? '']))
+                .map(l => l.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';')).join('\n');
+            const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], {type: 'text/csv'})); a.download = 'efficacite-' + cur + '.csv'; a.click();
+        });
+        draw();
+    })();
+    </script>
+    @endif
+
+    <details class="mb-4">
+    <summary class="cursor-pointer text-[13px] font-semibold text-[#1e3d44] mb-3">Tendances — délais moyens de la période, étapes et files d'attente</summary>
     <div class="grid grid-cols-2 md:grid-cols-4 gap-3 mb-5">
         @foreach (['turnaround_days', 'transit_days', 'open_to_start_days', 'start_to_ops_close_days', 'ops_to_bill_days', 'open_to_bill_days',
                    'steps_late_pct', 'expense_cycle_days', 'justification_days', 'tasks_open', 'tasks_oldest_days', 'docs_complete_pct'] as $key)
@@ -99,5 +188,6 @@
             </table>
         </div>
     </div>
+    </details>
 @endif
 @endsection
