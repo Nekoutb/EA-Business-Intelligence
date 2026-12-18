@@ -132,15 +132,15 @@
             if (bk !== null) r = r.filter(x => x.age !== null && x.age >= LIM[bk][0] && x.age <= LIM[bk][1]);
             const shown = r.slice(0, limit);
             const nc = k => (NOTES[k] || []).length;
-            document.getElementById('wlList').innerHTML = `<thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Dossier</th><th class="${th} text-left">Client</th><th class="${th} text-left">Date</th><th class="${th} text-right">Âge (j)</th><th class="${th} text-right">${esc(q.amount_label)}</th><th class="${th} text-left">Doit agir</th><th class="${th} text-left">Détail / motif</th><th class="${th} text-left">Suivi</th></tr></thead>`
-                + (shown.length ? shown.map(x => `<tr><td class="${td} font-semibold">${x.file_id ? `<a class="text-brand-700 hover:underline" href="${FILE}${x.file_id}">${esc(x.file)}</a>` : esc(x.file)}</td><td class="${td}">${esc(x.client)}</td><td class="${td} whitespace-nowrap">${esc(x.date)}</td>
+            document.getElementById('wlList').innerHTML = `<thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Dossier</th><th class="${th} text-left">Client</th><th class="${th} text-left">Origine</th><th class="${th} text-left">Date</th><th class="${th} text-right">Âge (j)</th><th class="${th} text-right">${esc(q.amount_label)}</th><th class="${th} text-left">Doit agir</th><th class="${th} text-left">Détail / motif</th><th class="${th} text-left">Suivi</th></tr></thead>`
+                + (shown.length ? shown.map(x => `<tr><td class="${td} font-semibold">${x.file_id ? `<a class="text-brand-700 hover:underline" href="${FILE}${x.file_id}">${esc(x.file)}</a>` : esc(x.file)}</td><td class="${td}">${esc(x.client)}</td><td class="${td}"><span class="text-[10px] px-1.5 py-0.5 rounded ${x.origin === 'Legacy' ? 'bg-slate-100 text-slate-600' : 'bg-sky-50 text-sky-700'}">${x.origin === 'Legacy' ? 'Legacy' : (x.origin === 'Odoo' ? 'Odoo' : '—')}</span></td><td class="${td} whitespace-nowrap">${esc(x.date)}</td>
                     <td class="${td} text-right"><span class="text-[11px] px-1.5 py-0.5 rounded ${rag(x.age)}">${x.age ?? '—'}</span></td><td class="${td} text-right tabular-nums ${x.amount < 0 ? 'text-rose-700' : ''}">${x.amount ? nf(x.amount) : '—'}</td>
                     <td class="${td}">${esc(x.who)}</td><td class="${td} whitespace-normal">${esc(x.detail)}${x.note ? `<div class="text-[11px] text-[#5b5348] mt-0.5">Commentaire : « ${esc(x.note)} »</div>` : ''}</td>
                     <td class="${td}"><button type="button" data-n="${esc(x.key)}" class="text-[11px] underline text-brand-700">${nc(x.key) ? nc(x.key) + ' note(s)' : 'Ajouter'}</button></td></tr>`
-                    + (open === x.key ? `<tr><td colspan="8" class="${td} bg-[#faf9f6]"><div class="space-y-1 mb-2">${(NOTES[x.key] || []).map(n => `<div class="text-[12px]"><span class="text-[#8a8578]">${esc(n.at)} · ${esc(n.by)} :</span> ${esc(n.text)}</div>`).join('') || '<div class="text-[12px] text-[#8a8578]">Aucune note de suivi.</div>'}</div>
+                    + (open === x.key ? `<tr><td colspan="9" class="${td} bg-[#faf9f6]"><div class="space-y-1 mb-2">${(NOTES[x.key] || []).map(n => `<div class="text-[12px]"><span class="text-[#8a8578]">${esc(n.at)} · ${esc(n.by)} :</span> ${esc(n.text)}</div>`).join('') || '<div class="text-[12px] text-[#8a8578]">Aucune note de suivi.</div>'}</div>
                         <div class="flex gap-2"><input id="wlNote" maxlength="2000" class="flex-1 text-[12px] border border-[#e8e4de] rounded-md px-2 py-1" placeholder="Relancé le client, attend la quittance PAD…">
                         <button type="button" data-save="${esc(x.key)}" data-fid="${x.file_id || ''}" data-fn="${esc(x.file)}" class="text-[12px] border border-[#1e3d44] text-[#1e3d44] rounded-md px-3 py-1">Enregistrer</button></div><div id="wlNoteErr" class="text-[11px] text-rose-700 mt-1"></div></td></tr>` : '')).join('')
-                : `<tr><td colspan="8" class="${td} text-[#8a8578] py-4">Rien dans cette sélection.</td></tr>`);
+                : `<tr><td colspan="9" class="${td} text-[#8a8578] py-4">Rien dans cette sélection.</td></tr>`);
             document.getElementById('wlMore').innerHTML = r.length > limit ? `${limit} sur ${r.length} affichés · <button type="button" id="wlAll" class="underline">tout afficher</button>` : (bk !== null ? `Tranche ${BL[bk]} — cliquez à nouveau la tranche pour tout voir.` : '');
             const keys = Q.map(q => q.key);
             document.getElementById('wlClients').innerHTML = `<thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Client</th>${Q.map((q, i) => `<th class="${th} text-right" title="${esc(q.label)}">${i + 1}</th>`).join('')}<th class="${th} text-right">Bloqué (FCFA)</th><th class="${th} text-right">Plus ancien (j)</th></tr></thead>`
@@ -169,7 +169,7 @@
         document.getElementById('wlClient').addEventListener('change', e => { client = e.target.value; draw(); });
         document.getElementById('wlCsv').addEventListener('click', () => {
             const q = WL.queues[cur], r = rowsOf(cur);
-            const csv = [['Dossier','Client','Date','Age (j)',q.amount_label,'Doit agir','Detail','Commentaire','Suivi']].concat(r.map(x => [x.file, x.client, x.date, x.age ?? '', x.amount, x.who, x.detail, x.note ?? '', (NOTES[x.key] || []).map(n => n.at + ' ' + n.by + ': ' + n.text).join(' | ')]))
+            const csv = [['Dossier','Client','Origine','Date','Age (j)',q.amount_label,'Doit agir','Detail','Commentaire','Suivi']].concat(r.map(x => [x.file, x.client, x.origin, x.date, x.age ?? '', x.amount, x.who, x.detail, x.note ?? '', (NOTES[x.key] || []).map(n => n.at + ' ' + n.by + ': ' + n.text).join(' | ')]))
                 .map(l => l.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';')).join('\n');
             const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], {type: 'text/csv'})); a.download = 'efficacite-' + cur + '.csv'; a.click();
         });
@@ -260,7 +260,7 @@
                         <td class="{{ $td }} text-right tabular-nums">{{ $q['oldest'] ?? '—' }}</td>
                     </tr>
                 @empty
-                    <tr><td colspan="8" class="{{ $td }} text-[#8a8578] py-4">Nothing is waiting.</td></tr>
+                    <tr><td colspan="9" class="{{ $td }} text-[#8a8578] py-4">Nothing is waiting.</td></tr>
                 @endforelse
                 </tbody>
             </table>

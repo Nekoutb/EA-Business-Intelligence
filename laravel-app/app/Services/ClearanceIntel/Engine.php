@@ -655,6 +655,9 @@ final class Engine
         ];
     }
 
+    /** Files opened before this date came from the legacy application (migration of 6 Nov 2026). */
+    public const MIGRATION_DATE = '2026-11-06';
+
     /** Aging brackets of the worklist (days): ≤15, 16–30, 31–40, 41–60, 61–70, >70. */
     public const WL_BUCKETS = [15, 30, 40, 60, 70];
 
@@ -672,7 +675,8 @@ final class Engine
         $add = function (string $q, ?int $fid, ?string $since, float $amt, string $who, string $detail, array $extra = []) use (&$rows, $F, $now) {
             $f = $fid ? ($F[$fid] ?? null) : null;
             $rows[] = $extra + ['q' => $q, 'key' => $q . ':' . ($extra['ref'] ?? $fid), 'date' => $since ? self::fr($since) : '—', 'file_id' => $fid, 'file' => $f['name'] ?? '—', 'client' => $f['client'] ?? '—',
-                'age' => $since ? self::days($since, $now) : null, 'amount' => round($amt), 'who' => $who ?: '—', 'detail' => $detail];
+                'age' => $since ? self::days($since, $now) : null,
+                'origin' => $f ? (($f['opened'] ?? $f['created'] ?? null) && ($f['opened'] ?? '9999') < self::MIGRATION_DATE ? 'Legacy' : 'Odoo') : '—', 'amount' => round($amt), 'who' => $who ?: '—', 'detail' => $detail];
         };
         // Live = not yet billed per the file's own billing status (a file
         // returned by billing is "reopened" even if an earlier invoice exists).
@@ -701,7 +705,7 @@ final class Engine
                 $desc = $this->ds->expenseDesc[(int) $e['id']] ?? '';
                 $add('advances', $fid, self::d($e['date_settled'] ?? null), (float) ($e['amount'] ?? 0),
                     CD::m2oName($e['employee_id'] ?? false),
-                    trim(($desc !== '' ? $desc . ' · ' : '') . CD::m2oName($e['category_id'] ?? false) . ' · ' . ($e['name'] ?? '') . ' · ' . ($stLabel[$st] ?? $st), ' ·'),
+                    'Avance du ' . self::fr(self::d($e['date_settled'] ?? null)) . ', en attente depuis ' . (self::days($e['date_settled'] ?? null, $now) ?? '—') . ' j · ' . trim(($desc !== '' ? $desc . ' · ' : '') . CD::m2oName($e['category_id'] ?? false) . ' · ' . ($e['name'] ?? '') . ' · ' . ($stLabel[$st] ?? $st), ' ·'),
                     ['ref' => 'e' . $e['id']]);
             }
             // Urgent débours still to convert into a regular one (elite_clearance's own flag).
@@ -747,8 +751,18 @@ final class Engine
             } elseif ($f['state'] === 'ops_closed' && $bs === 'not_billed') {
                 $add('to_bill', $id, $f['ops_closed'], $f['debours_incurred'], $f['owner'], 'OK pour facturation depuis le ' . self::fr($f['ops_closed']));
             }
-            if (in_array('waived', $f['flags'], true) && $miss) {
-                $add('waiver', $id, $f['opened'], 0, $f['owner'], count($miss) . ' manquant(s) : ' . implode(', ', $miss));
+            $ws = (string) ($raw['waiver_state'] ?? '');
+            if (in_array($ws, ['approved', 'requested'], true)) {
+                $wd = self::d($raw['waiver_date'] ?? null) ?? self::d($raw['waiver_requested_date'] ?? null) ?? $f['opened'];
+                $head = 'Dossier ouvert le ' . self::fr($f['opened']) . ' · dérogation ' . ($ws === 'approved' ? 'accordée' : 'demandée') . ' le ' . self::fr($wd);
+                if ($miss) {
+                    foreach ($miss as $k => $doc) {
+                        $add('waiver', $id, $wd, 0, $f['owner'], 'En attente : ' . $doc . ' · ' . $head . ' · ' . (self::days($wd, $now) ?? '—') . ' j',
+                            ['ref' => 'w' . $id . '_' . $k, 'doc' => $doc]);
+                    }
+                } else {
+                    $add('waiver', $id, $wd, 0, $f['owner'], 'Aucun document en attente · ' . $head, ['ref' => 'w' . $id]);
+                }
             }
             $ld = $lastDebours[$id] ?? null;
             if (in_array($f['state'], ['ops_closed', 'in_progress'], true) && !$miss && !$ret && empty($approvals[$id]) && empty($urgent[$id])
@@ -768,9 +782,9 @@ final class Engine
             'to_bill'   => ['À facturer (clôturés opérations)', 'Dossiers « OK pour facturation » (clôturés pour les opérations) et pas encore facturés. Âge depuis la clôture.', 'Débours à refacturer'],
             'returned'  => ['Retournés par la facturation', 'Dossiers renvoyés aux opérations par la facturation (statut « réouvert »), avec le motif et le commentaire saisis au retour. Âge depuis le retour.', 'Débours à refacturer'],
             'drafts'    => ['Factures émises non confirmées', 'Factures émises dans l\'application de dédouanement et pas encore confirmées en comptabilité. Montant HT.', 'Montant HT'],
-            'advances'  => ['Avances à justifier', 'Avances payées au personnel et pas encore justifiées : date et objet de l\'avance. Âge depuis le paiement.', 'Avance'],
+            'advances'  => ['Avances à justifier', 'Avances payées au personnel et pas encore justifiées : date de l\'avance, jours en attente depuis, et objet. Âge depuis le paiement.', 'Avance'],
             'approvals' => ['Approbations en attente', 'Actions d\'approbation en attente dans l\'application (Mes tâches), avec la personne qui doit agir.', 'Montant'],
-            'waiver'    => ['Dérogations documentaires', 'Dossiers travaillés sous dérogation de documents : liste des documents obligatoires encore manquants.', '—'],
+            'waiver'    => ['Dérogations documentaires', 'Dossiers sous dérogation documentaire (accordée ou demandée) : une ligne par document obligatoire encore en attente, avec la date d\'ouverture du dossier, la date de la dérogation et les jours écoulés depuis la dérogation jusqu\'à aujourd\'hui.', '—'],
             'urgent'    => ['Débours urgents non convertis', 'Débours de catégorie urgente que l\'application signale comme encore à convertir.', 'Montant'],
             'to_close'  => ['Dossiers à clôturer', 'Dossiers « OK pour facturation » déjà facturés mais pas encore clôturés. Âge depuis la facture.', 'Honoraires facturés'],
             'loss'      => ['Dossiers déficitaires', 'Dossiers facturés sur 12 mois dont la marge nette est négative (honoraires − débours absorbés − part des coûts).', 'Marge nette'],

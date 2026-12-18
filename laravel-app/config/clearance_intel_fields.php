@@ -20,7 +20,7 @@ return [
         'oop_total', 'unjustified_advance_total', 'commission_amount', 'customs_fee_amount', 'file_fee_amount',
         'commission_rate', 'billing_commission_rate', 'billing_commission_skipped',
         'recharge_amount', 'recharge_variance', 'recharge_state', 'reopen_count', 'last_reopen_reason_id',
-        'waiver_state', 'advance_waiver_state', 'opening_state', 'missing_mandatory_count', 'documents_complete',
+        'waiver_state', 'waiver_date', 'waiver_requested_date', 'advance_waiver_state', 'opening_state', 'missing_mandatory_count', 'documents_complete',
         'stage_owner', 'stage_detail', 'has_billable', 'invoice_balance_due',
         'debours_incurred', 'debours_billed', 'debours_result', 'handling_billed', 'legacy_relief', 'create_date', 'create_uid',
     ],
