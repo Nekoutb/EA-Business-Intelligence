@@ -49,7 +49,9 @@ class ClearanceIntelController extends Controller
         if ($page === 'efficiency') {
             try {
                 foreach (\Illuminate\Support\Facades\DB::table('clri_followups')->where('tenant_id', tenant()->id)->orderBy('id')->get() as $c) {
-                    $followups[$c->row_key][] = ['by' => $c->user_name, 'at' => \Illuminate\Support\Carbon::parse($c->created_at)->format('d/m/Y H:i'), 'text' => $c->body];
+                    // A note belongs to its FILE: keyed by the line it was typed on, it vanished
+                    // from the page the day the file moved to another queue.
+                    $followups[$c->file_id ? 'f:' . $c->file_id : $c->row_key][] = ['by' => $c->user_name, 'at' => \Illuminate\Support\Carbon::parse($c->created_at)->format('d/m/Y H:i'), 'text' => $c->body];
                 }
             } catch (\Throwable $e) { /* table not migrated yet */ }
         }
@@ -93,6 +95,10 @@ class ClearanceIntelController extends Controller
     {
         // Follow-up comment on a worklist line (Efficacité et délais) - posted
         // here because this is the page's existing POST route.
+        $fromEfficiency = $request->has('followup') || $request->has('ttc_target');
+        $ctx = app(\App\Tenancy\TenantContext::class);
+        abort_unless($ctx->has() && $ctx->moduleEnabled($fromEfficiency ? 'ci_efficiency' : 'ci_library'), 403,
+            'Ce module n\'est pas activé pour cet espace de travail.');
         if ($request->has('followup')) return $this->saveFollowup($request);
         if ($request->has('ttc_target')) {
             $v = (float) str_replace([' ', ','], ['', '.'], (string) $request->input('ttc_target'));

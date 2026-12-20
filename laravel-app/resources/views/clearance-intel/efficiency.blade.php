@@ -195,12 +195,13 @@
             if (bk !== null) r = r.filter(x => x.age !== null && x.age >= LIM[bk][0] && x.age <= LIM[bk][1]);
             const shown = r.slice(0, limit);
             const nc = k => (NOTES[k] || []).length;
+            const nk = x => x.file_id ? 'f:' + x.file_id : x.key; // a note follows its file across queues
             document.getElementById('wlList').innerHTML = `<thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Dossier</th><th class="${th} text-left">Client</th><th class="${th} text-left">Origine</th><th class="${th} text-left">Date</th><th class="${th} text-right">Âge (j)</th><th class="${th} text-right">${esc(q.amount_label)}</th><th class="${th} text-left">Doit agir</th><th class="${th} text-left">Détail / motif</th><th class="${th} text-left">Situation actuelle</th><th class="${th} text-left">Suivi</th></tr></thead>`
                 + (shown.length ? shown.map(x => `<tr><td class="${td} font-semibold">${x.file_id ? `<a class="text-brand-700 hover:underline" href="${FILE}${x.file_id}">${esc(x.file)}</a>` : esc(x.file)}</td><td class="${td}">${esc(x.client)}</td><td class="${td}"><span class="text-[10px] px-1.5 py-0.5 rounded ${x.origin === 'Legacy' ? 'bg-slate-100 text-slate-600' : 'bg-sky-50 text-sky-700'}">${x.origin === 'Legacy' ? 'Legacy' : (x.origin === 'Odoo' ? 'Odoo' : '—')}</span></td><td class="${td} whitespace-nowrap">${esc(x.date)}</td>
                     <td class="${td} text-right"><span class="text-[11px] px-1.5 py-0.5 rounded ${rag(x.age)}">${x.age ?? '—'}</span></td><td class="${td} text-right tabular-nums ${x.amount < 0 ? 'text-rose-700' : ''}">${x.amount ? nf(x.amount) : '—'}</td>
                     <td class="${td}">${esc(x.who)}</td><td class="${td} whitespace-normal">${esc(x.detail)}${x.note ? `<div class="text-[11px] text-[#5b5348] mt-0.5">Commentaire : « ${esc(x.note)} »</div>` : ''}</td>
                     <td class="${td} whitespace-normal min-w-[180px]">${esc(x.now || '—')}</td>
-                    <td class="${td} min-w-[260px]">${(() => { const ns = NOTES[x.key] || [], l = ns[ns.length - 1];
+                    <td class="${td} min-w-[260px]">${(() => { const ns = NOTES[nk(x)] || [], l = ns[ns.length - 1];
                         return (l ? `<div class="text-[11px] text-[#5b5348] mb-1 whitespace-normal" title="${esc(ns.map(n => n.at + ' · ' + n.by + ' : ' + n.text).join('\n'))}"><span class="text-[#8a8578]">${esc(l.at)} · ${esc(l.by)} :</span> ${esc(l.text)}${ns.length > 1 ? ` <span class="text-[#8a8578]">(+${ns.length - 1})</span>` : ''}</div>` : '')
                         + `<div class="flex gap-1"><input data-ni="${esc(x.key)}" maxlength="2000" class="flex-1 min-w-0 text-[12px] border border-[#e8e4de] rounded-md px-2 py-0.5" placeholder="Note de suivi…">
                         <button type="button" data-save="${esc(x.key)}" data-fid="${x.file_id || ''}" data-fn="${esc(x.file)}" class="text-[11px] border border-[#1e3d44] text-[#1e3d44] rounded-md px-2">Enregistrer</button></div>`; })()}</td></tr>`).join('')
@@ -219,8 +220,9 @@
                 if (t.dataset.fid) fd.append('file_id', t.dataset.fid); fd.append('file_name', t.dataset.fn);
                 t.disabled = true;
                 fetch(POST, {method: 'POST', body: fd, headers: {'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}})
-                    .then(r => r.ok ? r.json() : Promise.reject()).then(n => { (NOTES[t.dataset.save] ||= []).push(n); draw(); })
-                    .catch(() => { t.disabled = false; t.textContent = 'Réessayer'; t.classList.add('text-rose-700'); });
+                    .then(r => r.ok ? r.json() : r.json().catch(() => ({})).then(j => Promise.reject(j.message || (r.status === 419 ? 'Session expirée : rechargez la page.' : 'Erreur ' + r.status))))
+                    .then(n => { (NOTES[t.dataset.fid ? 'f:' + t.dataset.fid : t.dataset.save] ||= []).push(n); draw(); })
+                    .catch(m => { t.disabled = false; t.textContent = 'Réessayer'; t.classList.add('text-rose-700'); const why = typeof m === 'string' ? m : 'réseau indisponible'; t.title = why; (t.parentNode.querySelector('[data-err]') || t.parentNode.appendChild(Object.assign(document.createElement('span'), {className: 'text-[10px] text-rose-700 self-center'}))).textContent = 'Non enregistré : ' + why; t.parentNode.lastChild.dataset.err = '1'; });
                 return;
             }
             if (t.dataset.n) { open = open === t.dataset.n ? null : t.dataset.n; draw(); return; }
@@ -236,7 +238,7 @@
         document.getElementById('wlClient').addEventListener('change', e => { client = e.target.value; draw(); });
         document.getElementById('wlCsv').addEventListener('click', () => {
             const q = WL.queues[cur], r = rowsOf(cur);
-            const csv = [['Dossier','Client','Origine','Date','Age (j)',q.amount_label,'Doit agir','Detail','Commentaire','Situation actuelle','Suivi']].concat(r.map(x => [x.file, x.client, x.origin, x.date, x.age ?? '', x.amount, x.who, x.detail, x.note ?? '', x.now ?? '', (NOTES[x.key] || []).map(n => n.at + ' ' + n.by + ': ' + n.text).join(' | ')]))
+            const csv = [['Dossier','Client','Origine','Date','Age (j)',q.amount_label,'Doit agir','Detail','Commentaire','Situation actuelle','Suivi']].concat(r.map(x => [x.file, x.client, x.origin, x.date, x.age ?? '', x.amount, x.who, x.detail, x.note ?? '', x.now ?? '', (NOTES[nk(x)] || []).map(n => n.at + ' ' + n.by + ': ' + n.text).join(' | ')]))
                 .map(l => l.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(';')).join('\n');
             const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], {type: 'text/csv'})); a.download = 'efficacite-' + cur + '.csv'; a.click();
         });

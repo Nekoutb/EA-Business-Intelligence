@@ -1613,8 +1613,11 @@ Route::prefix('t/{tenant}')
                 }
                 Route::get('/clearance/files/{clrFile}', fn () => app(\App\Http\Controllers\ClearanceIntelController::class)->file(request(), (int) request()->route('clrFile')))
                     ->where('clrFile', '[0-9]+')->middleware('module:ci_files');
-                Route::post('/clearance/kpis', fn () => app(\App\Http\Controllers\ClearanceIntelController::class)->saveTargets(request()))
-                    ->middleware('module:ci_library');
+                // No single module gate here: this one POST route serves two pages. The
+                // controller checks the module of the page the save comes from - gated on
+                // the KPI library alone, a note or a target saved from Efficacité et délais
+                // was refused (403) for a workspace without the library.
+                Route::post('/clearance/kpis', fn () => app(\App\Http\Controllers\ClearanceIntelController::class)->saveTargets(request()));
 
                 // ── Post-Retirement Benefits ──────────────────────────────────
                 // SYSCOHADA-compliant Projected Unit Credit valuation of
