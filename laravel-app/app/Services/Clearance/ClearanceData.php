@@ -171,6 +171,30 @@ class ClearanceData
         return $out;
     }
 
+    /**
+     * A model method the Odoo side may not have yet, or may refuse this
+     * login: null then, with a warning printed on the report - never a
+     * failed page.
+     */
+    public function callOptional(string $model, string $method, string $note = ''): ?array
+    {
+        if ($this->snapshot !== null) {
+            $rows = $this->snapshot['calls']["{$model}.{$method}"] ?? null;
+            return is_array($rows) ? $rows : null;
+        }
+        $t0 = microtime(true);
+        try {
+            $rows = $this->client->callModel($model, $method);
+        } catch (\Throwable $e) {
+            $this->warnings[] = "{$note} : non disponible ({$model}.{$method}) — " . mb_substr($e->getMessage(), 0, 160);
+            return null;
+        }
+        if (!is_array($rows)) return null;
+        $this->queryLog[] = ['model' => $model, 'rows' => count($rows), 'note' => $note, 'ms' => (int) round(1000 * (microtime(true) - $t0))];
+        if (self::$trace) (self::$trace)(end($this->queryLog));
+        return $rows;
+    }
+
     public function searchCount(string $model, array $domain): int
     {
         return $this->snapshot !== null

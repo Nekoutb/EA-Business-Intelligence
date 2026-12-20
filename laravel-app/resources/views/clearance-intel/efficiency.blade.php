@@ -145,6 +145,7 @@
         <p class="text-[10px] text-[#8a8578] mb-4">Couleur selon le plus ancien : vert ≤ 15 j · orange 16–40 j · rouge &gt; 40 j. Survolez une tuile pour sa définition, un point de la courbe pour le relevé du jour (10 derniers jours).</p>
         <h4 class="text-[13px] font-semibold text-[#1e3d44]" id="wlTitle"></h4>
         <p class="text-[11px] text-[#7c7466] mb-2" id="wlDef"></p>
+        <div id="wlPeople" class="mb-3"></div>
         <div class="overflow-x-auto mb-3"><table class="w-full" id="wlAge"></table></div>
         <div class="overflow-x-auto"><table class="w-full" id="wlList"></table></div>
         <p class="text-[11px] text-[#8a8578] mt-1" id="wlMore"></p>
@@ -179,7 +180,35 @@
                 + (h.length > 1 ? `<polyline points="${xy.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ')}" fill="none" stroke="#1e3d44" stroke-width="1.5"/>` : '')
                 + xy.map((p, i) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i === xy.length - 1 ? 2.6 : 1.8}" fill="${i === xy.length - 1 ? '#BA7517' : '#1e3d44'}"/><rect x="${(p[0] - bw / 2).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H}" fill="transparent"><title>${esc(h[i].d)} : ${h[i].n} élément(s) · ${nf(h[i].a)} FCFA</title></rect>`).join('')
                 + `</svg><div class="text-[10px] text-[#8a8578]">${h.length} dernier(s) jour(s) relevé(s), tous clients</div>`; };
+        // Under « Approbations en attente »: what waits on each employee, as their own
+        // My Tasks in the clearance application lists it. Click a name for the list.
+        let who = null, pLimit = 50;
+        function people() {
+            const el = document.getElementById('wlPeople');
+            if (cur !== 'approvals') { el.innerHTML = ''; return; }
+            const PP = WL.people;
+            if (!PP) { el.innerHTML = `<div class="text-[11px] text-[#8a8578] border border-dashed border-[#e8e4de] rounded-md p-2">Détail par employé : indisponible tant que l'application de dédouanement ne transmet pas la liste des tâches de chacun.</div>`; return; }
+            const tot = PP.actions.length;
+            let h = `<div class="rounded-lg border border-[#e8e4de] p-2.5"><div class="text-[12px] font-semibold text-[#1e3d44]">En attente par employé — ${tot} action(s) dans « Mes tâches », toutes files confondues</div>
+                <div class="text-[11px] text-[#7c7466] mb-2">Ce que chaque employé a à approuver ou à faire dans l'application. Une action qui revient à un rôle figure chez chaque titulaire du rôle. Cliquez sur un nom.</div>
+                <div class="flex flex-wrap gap-1.5">` + PP.people.map((p, i) => `<button type="button" data-p="${i}" class="text-[11px] rounded-md border px-2 py-1 ${who === i ? 'border-[#1e3d44] bg-[#f3efe7] font-semibold' : 'border-[#e8e4de] hover:bg-[#faf9f6]'}">${esc(p.name)} <span class="tabular-nums px-1 rounded ${rag(p.oldest)}">${p.n}</span></button>`).join('') + `</div>`;
+            if (who !== null && PP.people[who]) {
+                const p = PP.people[who], items = p.idx.map(i => PP.actions[i]), shown = items.slice(0, pLimit);
+                h += `<div class="text-[12px] font-semibold text-[#1e3d44] mt-3">${esc(p.name)} — ${p.n} action(s)${p.amount ? ', ' + nf(p.amount) + ' FCFA' : ''}</div>
+                    <div class="overflow-x-auto"><table class="w-full"><thead class="bg-[#faf9f6]"><tr><th class="${th} text-left">Action à mener</th><th class="${th} text-left">Dossier</th><th class="${th} text-left">Client</th><th class="${th} text-left">Depuis</th><th class="${th} text-right">Âge (j)</th><th class="${th} text-right">Montant</th><th class="${th} text-left">Détail</th></tr></thead>`
+                    + shown.map(x => `<tr><td class="${td} font-semibold">${esc(x.action)}</td><td class="${td}">${x.file_id ? `<a class="text-brand-700 hover:underline" href="${FILE}${x.file_id}">${esc(x.file)}</a>` : esc(x.file)}</td><td class="${td}">${esc(x.client)}</td><td class="${td}">${esc(x.date)}</td>
+                        <td class="${td} text-right"><span class="text-[11px] px-1.5 py-0.5 rounded ${rag(x.age)}">${x.age ?? '—'}</span></td><td class="${td} text-right tabular-nums">${x.amount ? nf(x.amount) : '—'}</td><td class="${td} whitespace-normal">${esc(x.detail)}</td></tr>`).join('')
+                    + `</table></div>` + (items.length > pLimit ? `<div class="text-[11px] text-[#7c7466] mt-1">${pLimit} sur ${items.length} affichées · <button type="button" id="wlPAll" class="underline">tout afficher</button></div>` : '');
+            }
+            el.innerHTML = h + `</div>`;
+        }
+        document.getElementById('wlPeople').addEventListener('click', e => {
+            const t = e.target.closest('[data-p],#wlPAll'); if (!t) return;
+            if (t.id === 'wlPAll') pLimit = 1e9; else { who = who === +t.dataset.p ? null : +t.dataset.p; pLimit = 50; }
+            people();
+        });
         function draw() {
+            people();
             document.getElementById('wlTiles').innerHTML = Q.map((q, i) => { const s = stats(q.key);
                 return `<button type="button" data-q="${q.key}" title="${esc(q.definition)}" class="text-left rounded-lg border p-2.5 ${q.key === cur ? 'border-[#1e3d44] ring-1 ring-[#1e3d44]' : 'border-[#e8e4de] hover:bg-[#faf9f6]'}">
                     <div class="text-[11px] text-[#7c7466] leading-tight min-h-[28px]">${i + 1} · ${esc(q.label)}</div>

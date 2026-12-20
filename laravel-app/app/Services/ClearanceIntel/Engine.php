@@ -674,6 +674,49 @@ final class Engine
     ];
 
     /**
+     * What is waiting on each employee, as their own My Tasks in the
+     * clearance application lists it: one entry per action (approval, payment,
+     * cash to sign for, advance to justify, file to close...) with its file
+     * and the action to take. An action a whole role may take is listed under
+     * every employee holding the role. Null when Odoo cannot hand the list.
+     * @return array{actions: array<int,array>, people: array<int,array>}|null
+     */
+    public function waitingByEmployee(): ?array
+    {
+        if ($this->ds->waiting === null) return null;
+        $actions = []; $people = [];
+        foreach ($this->ds->waiting as $a) {
+            $since = substr((string) ($a['date_landed'] ?? ''), 0, 10) ?: null;
+            $i = count($actions);
+            $fid = (int) ($a['file_id'] ?? 0) ?: null;
+            $actions[] = [
+                'action' => (string) ($a['kind_label'] ?? $a['kind'] ?? '—'),
+                'file_id' => $fid, 'file' => ($a['file'] ?? '') !== '' ? $a['file'] : ((string) ($a['name'] ?? '') ?: '—'),
+                'client' => ($a['client'] ?? '') !== '' ? $a['client'] : '—',
+                'detail' => (string) ($a['detail'] ?? ''), 'amount' => (float) ($a['amount'] ?? 0),
+                'date' => $since ? self::fr($since) : '—', 'age' => $since ? self::days($since, $this->asOf) : null,
+            ];
+            $users = array_values(array_filter((array) ($a['users'] ?? []), fn ($u) => !empty($u['name'])));
+            if (!$users) $users = [['name' => 'Aucun titulaire (rôle non attribué)']];
+            foreach ($users as $u) {
+                $n = (string) $u['name'];
+                $people[$n] ??= ['name' => $n, 'n' => 0, 'amount' => 0.0, 'oldest' => null, 'idx' => []];
+                $people[$n]['n']++;
+                $people[$n]['amount'] += max(0, $actions[$i]['amount']);
+                if ($actions[$i]['age'] !== null) $people[$n]['oldest'] = max($people[$n]['oldest'] ?? 0, $actions[$i]['age']);
+                $people[$n]['idx'][] = $i;
+            }
+        }
+        foreach ($people as &$p) {
+            usort($p['idx'], fn ($x, $y) => ($actions[$y]['age'] ?? -1) <=> ($actions[$x]['age'] ?? -1));
+        }
+        unset($p);
+        $people = array_values($people);
+        usort($people, fn ($x, $y) => [$y['n'], $x['name']] <=> [$x['n'], $y['name']]);
+        return ['actions' => $actions, 'people' => $people];
+    }
+
+    /**
      * Efficacité et délais — what is stuck now, file by file: eleven queues
      * (each row: file, client, age in days, amount, who must act, detail),
      * the aging of each queue and a per-client summary. Live snapshot as
@@ -851,7 +894,8 @@ final class Engine
             $clients[$c]['oldest'] = max($clients[$c]['oldest'], (int) $x['age']);
         }
         usort($clients, fn ($a, $b) => $b['stuck'] <=> $a['stuck']);
-        return ['as_of' => $now, 'buckets' => self::WL_BUCKETS, 'queues' => $queues, 'clients' => $clients];
+        return ['as_of' => $now, 'buckets' => self::WL_BUCKETS, 'queues' => $queues, 'clients' => $clients,
+            'people' => $this->waitingByEmployee()];
     }
 
     /**

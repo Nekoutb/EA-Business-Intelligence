@@ -20,6 +20,8 @@ final class Dataset
     /** @var array<int,array> */ public array $lines = [];
     public array $turnaround = [];
     public array $tasks = [];
+    /** Every action waiting in Odoo's My Tasks with the people it waits on; null when Odoo cannot say. */
+    public ?array $waiting = null;
     public array $reopenings = [];
     public array $serviceTypes = [];
     public array $reasons = [];
@@ -82,6 +84,8 @@ final class Dataset
         }
         $s->turnaround = $d->searchAll('clearance.turnaround', [], $f['clearance.turnaround'], 'turnaround steps');
         $s->tasks = $d->searchAll('clearance.task', [], $f['clearance.task'], 'waiting actions');
+        // My Tasks shows this login only its own queues; the per-employee list needs all of them.
+        $s->waiting = $d->callOptional('clearance.task', 'bms_waiting_actions', 'Actions en attente par employé');
         $s->reopenings = $d->searchAll('logistics.file.reopening', [], $f['logistics.file.reopening'], 're-openings');
         $s->serviceTypes = $byId($d->searchAll('logistics.service.type', [], $f['logistics.service.type'], 'service types'));
         $s->reasons = $byId($d->searchAll('logistics.reopen.reason', [], $f['logistics.reopen.reason'], 're-opening reasons'));
