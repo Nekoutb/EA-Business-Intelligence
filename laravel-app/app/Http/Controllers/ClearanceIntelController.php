@@ -53,10 +53,20 @@ class ClearanceIntelController extends Controller
                 }
             } catch (\Throwable $e) { /* table not migrated yet */ }
         }
+        // Last 10 days of each queue (count, amount), recorded once a day when the page data is computed.
+        $queueHistory = [];
+        if ($page === 'efficiency') {
+            try {
+                $since = now('Africa/Douala')->subDays(9)->format('Y-m-d');
+                foreach (\Illuminate\Support\Facades\DB::table('clri_queue_history')->where('tenant_id', tenant()->id)->where('day', '>=', $since)->orderBy('day')->get() as $h) {
+                    $queueHistory[$h->queue][] = ['d' => \Illuminate\Support\Carbon::parse($h->day)->format('d/m'), 'n' => (int) $h->count, 'a' => (float) $h->amount];
+                }
+            } catch (\Throwable $e) { /* table not migrated yet */ }
+        }
         $ttcTarget = 45.0;
         try { $v = TenantSetting::where('tenant_id', tenant()->id)->where('key', 'CLRI_TTC_TARGET')->value('value'); if (is_numeric($v)) $ttcTarget = (float) $v; } catch (\Throwable $e) {}
         return view('clearance-intel.' . $page, [
-            'ttcTarget' => $ttcTarget, 'followups' => $followups, 'page' => $page, 'title' => self::PAGES[$page][1], 'data' => $data, 'error' => $error,
+            'ttcTarget' => $ttcTarget, 'followups' => $followups, 'queueHistory' => $queueHistory, 'page' => $page, 'title' => self::PAGES[$page][1], 'data' => $data, 'error' => $error,
             'periodLabel' => $label, 'filter' => $filter, 'canEdit' => $this->canEditTargets(),
         ]);
     }

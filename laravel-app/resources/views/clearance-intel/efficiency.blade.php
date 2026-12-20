@@ -142,7 +142,7 @@
             </div>
         </div>
         <div id="wlTiles" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-2 mb-1"></div>
-        <p class="text-[10px] text-[#8a8578] mb-4">Couleur selon le plus ancien : vert ≤ 15 j · orange 16–40 j · rouge &gt; 40 j. Survolez une tuile pour sa définition.</p>
+        <p class="text-[10px] text-[#8a8578] mb-4">Couleur selon le plus ancien : vert ≤ 15 j · orange 16–40 j · rouge &gt; 40 j. Survolez une tuile pour sa définition, un point de la courbe pour le relevé du jour (10 derniers jours).</p>
         <h4 class="text-[13px] font-semibold text-[#1e3d44]" id="wlTitle"></h4>
         <p class="text-[11px] text-[#7c7466] mb-2" id="wlDef"></p>
         <div class="overflow-x-auto mb-3"><table class="w-full" id="wlAge"></table></div>
@@ -155,7 +155,7 @@
     </div>
     <script>
     (function () {
-        const WL = @json($WL), FILE = @json(tenant_url('/clearance/files/')), NOTES = @json((object) ($followups ?? [])), POST = @json(tenant_url('/clearance/kpis')), CSRF = @json(csrf_token());
+        const WL = @json($WL), FILE = @json(tenant_url('/clearance/files/')), NOTES = @json((object) ($followups ?? [])), HIST = @json((object) ($queueHistory ?? [])), POST = @json(tenant_url('/clearance/kpis')), CSRF = @json(csrf_token());
         let open = null;
         const Q = Object.values(WL.queues), B = WL.buckets;
         const BL = ['0–15 j', '16–30 j', '31–40 j', '41–60 j', '61–70 j', '> 70 j'];
@@ -171,13 +171,21 @@
             r.forEach(x => { amt += x.amount; if (x.age === null) { nd++; return; } let i = 0; while (i < B.length && x.age > B[i]) i++; b[i]++; old = Math.max(old ?? 0, x.age); });
             return {n: r.length, amt, old, b, nd};
         }
+        // 10-day trend of a queue: one point per day, hover a point for the day's figures.
+        const spark = k => { const h = HIST[k] || []; if (!h.length) return '<div class="text-[10px] text-[#8a8578] mt-1">Évolution : dès le prochain relevé</div>';
+            const W = 132, H = 28, mx = Math.max(...h.map(p => p.n)), mn = Math.min(...h.map(p => p.n)), sp = Math.max(1, mx - mn), bw = h.length > 1 ? W / (h.length - 1) : W;
+            const xy = h.map((p, i) => [h.length > 1 ? 4 + i * (W - 8) / (h.length - 1) : W / 2, H - 5 - (p.n - mn) / sp * (H - 10)]);
+            return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" class="mt-1 block" role="img" aria-label="Évolution sur ${h.length} jour(s)">`
+                + (h.length > 1 ? `<polyline points="${xy.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' ')}" fill="none" stroke="#1e3d44" stroke-width="1.5"/>` : '')
+                + xy.map((p, i) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${i === xy.length - 1 ? 2.6 : 1.8}" fill="${i === xy.length - 1 ? '#BA7517' : '#1e3d44'}"/><rect x="${(p[0] - bw / 2).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H}" fill="transparent"><title>${esc(h[i].d)} : ${h[i].n} élément(s) · ${nf(h[i].a)} FCFA</title></rect>`).join('')
+                + `</svg><div class="text-[10px] text-[#8a8578]">${h.length} dernier(s) jour(s) relevé(s), tous clients</div>`; };
         function draw() {
             document.getElementById('wlTiles').innerHTML = Q.map((q, i) => { const s = stats(q.key);
                 return `<button type="button" data-q="${q.key}" title="${esc(q.definition)}" class="text-left rounded-lg border p-2.5 ${q.key === cur ? 'border-[#1e3d44] ring-1 ring-[#1e3d44]' : 'border-[#e8e4de] hover:bg-[#faf9f6]'}">
                     <div class="text-[11px] text-[#7c7466] leading-tight min-h-[28px]">${i + 1} · ${esc(q.label)}</div>
                     <div class="text-[20px] font-semibold text-[#1e3d44] tabular-nums">${s.n}</div>
                     <div class="text-[11px] text-[#7c7466] tabular-nums">${q.amount_label !== '—' ? nf(s.amt) + ' FCFA' : '&nbsp;'}</div>
-                    <span class="inline-block mt-1 text-[10px] px-1.5 py-0.5 rounded ${rag(s.old)}">${s.n ? (s.old === null ? 'date manquante' : 'plus ancien ' + s.old + ' j') : 'rien en attente'}</span></button>`; }).join('');
+                    <span class="inline-block mt-1 text-[10px] px-1.5 py-0.5 rounded ${rag(s.old)}">${s.n ? (s.old === null ? 'date manquante' : 'plus ancien ' + s.old + ' j') : 'rien en attente'}</span>${spark(q.key)}</button>`; }).join('');
             const q = WL.queues[cur], s = stats(cur);
             document.getElementById('wlTitle').textContent = q.label + (client ? ' — ' + client : '');
             document.getElementById('wlDef').textContent = q.definition;

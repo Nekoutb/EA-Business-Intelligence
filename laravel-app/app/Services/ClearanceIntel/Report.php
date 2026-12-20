@@ -13,7 +13,7 @@ use App\Services\Clearance\Rules;
  */
 final class Report
 {
-    public const CACHE = 'clri_v10_'; // v4: Efficacité et délais worklist
+    public const CACHE = 'clri_v11_'; // v4: Efficacité et délais worklist
 
     public static function build(string $from, string $to, bool $refresh = false): array
     {
@@ -25,8 +25,24 @@ final class Report
         return ea_cached($key, function () use ($from, $to, $asOf) {
             $d = ClearanceData::live(OdooFactory::fromConfig());
             $ds = Dataset::load($d, $asOf);
-            return self::compute($ds, $from, $to, $asOf);
+            $out = self::compute($ds, $from, $to, $asOf);
+            self::recordQueueHistory($out['worklist'] ?? [], $asOf);
+            return $out;
         });
+    }
+
+    /** One row per queue per day (the latest figures of the day), for the 10-day trend on each tile. */
+    private static function recordQueueHistory(array $worklist, string $day): void
+    {
+        try {
+            $tid = optional(tenant())->id;
+            if (!$tid || empty($worklist['queues'])) return;
+            foreach ($worklist['queues'] as $key => $q) {
+                \Illuminate\Support\Facades\DB::table('clri_queue_history')->updateOrInsert(
+                    ['tenant_id' => $tid, 'day' => $day, 'queue' => (string) $key],
+                    ['count' => (int) ($q['count'] ?? 0), 'amount' => (float) ($q['amount'] ?? 0), 'updated_at' => now()]);
+            }
+        } catch (\Throwable $e) { /* table not migrated yet: the page still renders */ }
     }
 
     public static function compute(Dataset $ds, string $from, string $to, string $asOf): array

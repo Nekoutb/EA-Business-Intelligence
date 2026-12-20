@@ -661,8 +661,20 @@ final class Engine
     /** Aging brackets of the worklist (days): ≤15, 16–30, 31–40, 41–60, 61–70, >70. */
     public const WL_BUCKETS = [15, 30, 40, 60, 70];
 
+    /** Task kinds that duplicate a waiting disbursement step (read from the disbursement instead). */
+    private const EXPENSE_TASK_KINDS = ['expense_approve', 'settlement_approve', 'justification_approve', 'justification_finance'];
+
+    /** Disbursement state → [queue, date it landed there, who must act, what is awaited]. */
+    private const EXPENSE_WAITING = [
+        'submitted'                  => ['approvals', 'date_submitted', 'Chef de service', 'Débours à approuver'],
+        'approved'                   => ['approvals', 'date_approved', 'Chef de service Finance', 'Approbation Finance'],
+        'justification_submitted'    => ['approvals', 'date_justification_submitted', 'Chef de service', 'Justification d\'avance à accepter'],
+        'justification_ops_approved' => ['approvals', 'date_justification_submitted', 'Chef de service Finance', 'Justification d\'avance à signer'],
+        'settlement_approved'        => ['payments', 'date_settlement_approved', 'Caisse / Finance', 'Paiement à effectuer'],
+    ];
+
     /**
-     * Efficacité et délais — what is stuck now, file by file: nine queues
+     * Efficacité et délais — what is stuck now, file by file: eleven queues
      * (each row: file, client, age in days, amount, who must act, detail),
      * the aging of each queue and a per-client summary. Live snapshot as
      * of today, independent of the period filter.
@@ -692,18 +704,29 @@ final class Engine
         foreach ($this->ds->tasks as $t) {
             $k = (string) ($t['kind'] ?? '');
             if ($k === 'ongoing_file' || !preg_match('/approv|valid/i', $k . ' ' . ($kinds[$k] ?? ''))) continue;
+            // Approvals on a disbursement are read from the disbursement itself, below: the
+            // task list only shows the kinds the BMS's own Odoo login may act on, so Finance's
+            // approvals were missing from it and their files stayed under "returned".
+            if (in_array($k, self::EXPENSE_TASK_KINDS, true)) continue;
             $fid = CD::m2oId($t['file_id'] ?? false);
             if ($fid) $approvals[$fid] = true;
             $add('approvals', $fid, self::d($t['date_landed'] ?? null), (float) ($t['amount'] ?? 0),
                 CD::m2oName($t['holder_user_id'] ?? false), $kinds[$k] ?? $k, ['ref' => 't' . ($t['id'] ?? '')]);
         }
-        $urgent = []; $advOpen = []; $lastDebours = []; $stLabel = $this->ds->selection['logistics.expense.state'] ?? [];
+        $urgent = []; $advOpen = []; $paying = []; $lastDebours = []; $stLabel = $this->ds->selection['logistics.expense.state'] ?? [];
         foreach ($this->ds->expenses as $e) {
             $fid = CD::m2oId($e['file_id'] ?? false);
             $st = (string) ($e['state'] ?? '');
             if ($st === 'cancel' || !$fid) continue;
             $last = self::d($e['date_settled'] ?? null) ?? self::d($e['date_approved'] ?? null) ?? self::d($e['date_requested'] ?? null);
             if ($last && (!isset($lastDebours[$fid]) || $last > $lastDebours[$fid])) $lastDebours[$fid] = $last;
+            // The disbursement step that waits on somebody, in the order the money moves.
+            if (empty($e['is_legacy']) && isset(self::EXPENSE_WAITING[$st])) {
+                [$queue, $dateField, $who, $what] = self::EXPENSE_WAITING[$st];
+                if ($queue === 'approvals') $approvals[$fid] = true; else $paying[$fid] = true;
+                $add($queue, $fid, self::d($e[$dateField] ?? null) ?? self::d($e['date_requested'] ?? null), (float) ($e['amount'] ?? 0), $who,
+                    $what . ' · ' . CD::m2oName($e['category_id'] ?? false) . ' · ' . (string) ($e['name'] ?? ''), ['ref' => 'x' . $e['id']]);
+            }
             if (Rules::isOpenAdvance($e)) {
                 $advOpen[$fid] = true;
                 $desc = $this->ds->expenseDesc[(int) $e['id']] ?? '';
@@ -754,7 +777,7 @@ final class Engine
                 $ret = $ro ? self::d($ro['date'] ?? null) : ($note['date'] ?? null);
                 // One queue per file: once an approval, an urgent débours or an advance to
                 // justify is listed for it, that queue shows what blocks it now, not this one.
-                if (empty($approvals[$id]) && empty($urgent[$id]) && empty($advOpen[$id])) $add('returned', $id, $ret, $f['debours_incurred'], $f['owner'],
+                if (empty($approvals[$id]) && empty($paying[$id]) && empty($urgent[$id]) && empty($advOpen[$id])) $add('returned', $id, $ret, $f['debours_incurred'], $f['owner'],
                     ($why && $why !== '—' ? $why : 'Motif non renseigné') . ($ro ? ' · par ' . CD::m2oName($ro['user_id'] ?? false) : ''),
                     ['note' => mb_substr(($ro ? ($this->ds->reopenNotes[(int) ($ro['id'] ?? 0)] ?? null) : null) ?? ($note['text'] ?? ''), 0, 400)]);
                 $ret = $ret ?? true;
@@ -776,7 +799,7 @@ final class Engine
                 }
             }
             $ld = $lastDebours[$id] ?? null;
-            if (in_array($f['state'], ['ops_closed', 'in_progress'], true) && !$miss && !$ret && empty($approvals[$id]) && empty($urgent[$id])
+            if (in_array($f['state'], ['ops_closed', 'in_progress'], true) && !$miss && !$ret && empty($approvals[$id]) && empty($paying[$id]) && empty($advOpen[$id]) && empty($urgent[$id])
                 && $ld && self::days($ld, $now) > 10) {
                 $add('ready', $id, $ld, $f['debours_incurred'], $f['owner'], 'Dernier débours le ' . self::fr($ld) . ' · aucun blocage');
             }
@@ -789,12 +812,13 @@ final class Engine
         }
 
         $defs = [
-            'ready'     => ['Prêts à facturer — aucun blocage', 'Aucun document manquant, aucun retour, approbation ou débours urgent en attente, dernier débours il y a plus de 10 jours, non facturé.', 'Débours à refacturer'],
+            'ready'     => ['Prêts à facturer — aucun blocage', 'Aucun document manquant, aucun retour, aucune approbation, aucun paiement, aucune avance à justifier ni débours urgent en attente, dernier débours il y a plus de 10 jours, non facturé.', 'Débours à refacturer'],
             'to_bill'   => ['À facturer (clôturés opérations)', 'Dossiers « OK pour facturation » (clôturés pour les opérations) et pas encore facturés. Âge depuis la clôture.', 'Débours à refacturer'],
-            'returned'  => ['Retournés par la facturation', 'Dossiers renvoyés aux opérations par la facturation (statut « réouvert ») et que rien d\'autre ne retient : un dossier retourné qui attend une approbation, un débours urgent ou une avance à justifier figure dans cette file-là. Motif et commentaire saisis au retour. Âge depuis le retour.', 'Débours à refacturer'],
+            'returned'  => ['Retournés par la facturation', 'Dossiers renvoyés aux opérations par la facturation (statut « réouvert ») et que rien d\'autre ne retient : un dossier retourné qui attend une approbation, un paiement, un débours urgent ou une avance à justifier figure dans cette file-là. Motif et commentaire saisis au retour. Âge depuis le retour.', 'Débours à refacturer'],
             'drafts'    => ['Factures émises non confirmées', 'Factures émises dans l\'application de dédouanement et pas encore confirmées en comptabilité. Montant HT.', 'Montant HT'],
             'advances'  => ['Avances à justifier', 'Avances payées au personnel et pas encore justifiées : date de l\'avance, jours en attente depuis, et objet. Âge depuis le paiement.', 'Avance'],
-            'approvals' => ['Approbations en attente', 'Actions d\'approbation en attente dans l\'application (Mes tâches), avec la personne qui doit agir.', 'Montant'],
+            'approvals' => ['Approbations en attente', 'Débours à approuver par le chef de service ou par la Finance, justifications d\'avance à accepter ou à signer, et autres approbations en attente dans l\'application (dérogations, refacturations, ouvertures). Une ligne par élément. Âge depuis l\'arrivée dans la file.', 'Montant'],
+            'payments'  => ['Débours à payer', 'Débours approuvés par la Finance et pas encore payés par la caisse ou la banque. Âge depuis l\'approbation Finance.', 'Montant'],
             'waiver'    => ['Dérogations documentaires', 'Dossiers sous dérogation documentaire (accordée ou demandée) : une ligne par document obligatoire encore en attente, avec la date d\'ouverture du dossier, la date de la dérogation et les jours écoulés depuis la dérogation jusqu\'à aujourd\'hui.', '—'],
             'urgent'    => ['Débours urgents non convertis', 'Débours de catégorie urgente que l\'application signale comme encore à convertir.', 'Montant'],
             'to_close'  => ['Dossiers à clôturer', 'Dossiers « OK pour facturation » déjà facturés mais pas encore clôturés. Âge depuis la facture.', 'Honoraires facturés'],
