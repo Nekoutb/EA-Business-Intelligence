@@ -676,13 +676,16 @@ final class Engine
             $f = $fid ? ($F[$fid] ?? null) : null;
             $rows[] = $extra + ['q' => $q, 'key' => $q . ':' . ($extra['ref'] ?? $fid), 'date' => $since ? self::fr($since) : '—', 'file_id' => $fid, 'file' => $f['name'] ?? '—', 'client' => $f['client'] ?? '—',
                 'age' => $since ? self::days($since, $now) : null,
-                'origin' => $f ? (($f['opened'] ?? $f['created'] ?? null) && ($f['opened'] ?? '9999') < self::MIGRATION_DATE ? 'Legacy' : 'Odoo') : '—', 'amount' => round($amt), 'who' => $who ?: '—', 'detail' => $detail];
+                'origin' => $f ? (($f['opened'] ?? $f['created'] ?? null) && ($f['opened'] ?? '9999') < self::MIGRATION_DATE ? 'Legacy' : 'Odoo') : '—', 'amount' => round($amt), 'who' => $who ?: '—', 'detail' => $detail,
+                // What the clearance application itself says is holding the file now.
+                'now' => $f && ($f['sitting_with'] ?? '—') !== '—' ? trim($f['sitting_with'] . ($f['waiting_for'] !== '' ? ' — ' . $f['waiting_for'] : '')) : ''];
         };
         // Live = not yet billed per the file's own billing status (a file
         // returned by billing is "reopened" even if an earlier invoice exists).
+        // A closed file is never live: closing is the latest action, even when
+        // the billing status still reads "reopened" (closed after a credit note).
         $live = fn ($f) => !in_array((string) ($this->ds->files[$f['id']]['billing_status'] ?? ''), ['billed'], true)
-            && ($f['state'] !== 'done' || ($this->ds->files[$f['id']]['billing_status'] ?? '') === 'reopened')
-            && !in_array($f['state'], ['cancel', 'imported'], true);
+            && !in_array($f['state'], ['done', 'cancel', 'imported'], true);
 
         // Open actions by file (approvals, urgent débours) — they block billing.
         $approvals = []; $kinds = $this->ds->selection['clearance.task.kind'] ?? [];
@@ -694,7 +697,7 @@ final class Engine
             $add('approvals', $fid, self::d($t['date_landed'] ?? null), (float) ($t['amount'] ?? 0),
                 CD::m2oName($t['holder_user_id'] ?? false), $kinds[$k] ?? $k, ['ref' => 't' . ($t['id'] ?? '')]);
         }
-        $urgent = []; $lastDebours = []; $stLabel = $this->ds->selection['logistics.expense.state'] ?? [];
+        $urgent = []; $advOpen = []; $lastDebours = []; $stLabel = $this->ds->selection['logistics.expense.state'] ?? [];
         foreach ($this->ds->expenses as $e) {
             $fid = CD::m2oId($e['file_id'] ?? false);
             $st = (string) ($e['state'] ?? '');
@@ -702,6 +705,7 @@ final class Engine
             $last = self::d($e['date_settled'] ?? null) ?? self::d($e['date_approved'] ?? null) ?? self::d($e['date_requested'] ?? null);
             if ($last && (!isset($lastDebours[$fid]) || $last > $lastDebours[$fid])) $lastDebours[$fid] = $last;
             if (Rules::isOpenAdvance($e)) {
+                $advOpen[$fid] = true;
                 $desc = $this->ds->expenseDesc[(int) $e['id']] ?? '';
                 $add('advances', $fid, self::d($e['date_settled'] ?? null), (float) ($e['amount'] ?? 0),
                     CD::m2oName($e['employee_id'] ?? false),
@@ -739,17 +743,24 @@ final class Engine
             $bs = (string) ($raw['billing_status'] ?? '');
             $miss = $this->ds->missingDocs[$id] ?? [];
             $ret = null;
-            if ($bs === 'reopened') {
+            if ($bs === 'reopened' && $f['state'] === 'ops_closed') {
+                // Returned by billing, then closed for operations again: it is back with billing.
+                $add('to_bill', $id, $f['ops_closed'], $f['debours_incurred'], $f['owner'], 'Retourné par la facturation puis clôturé de nouveau pour les opérations le ' . self::fr($f['ops_closed']) . ' · à refacturer');
+                $ret = true;
+            } elseif ($bs === 'reopened') {
                 $ro = $lastReopen[$id] ?? null;
                 $note = $this->ds->billingReturns[$id] ?? null;
                 $why = $ro ? CD::m2oName($ro['reason_id'] ?? false) : CD::m2oName($raw['last_reopen_reason_id'] ?? false);
                 $ret = $ro ? self::d($ro['date'] ?? null) : ($note['date'] ?? null);
-                $add('returned', $id, $ret, $f['debours_incurred'], $f['owner'],
+                // One queue per file: once an approval, an urgent débours or an advance to
+                // justify is listed for it, that queue shows what blocks it now, not this one.
+                if (empty($approvals[$id]) && empty($urgent[$id]) && empty($advOpen[$id])) $add('returned', $id, $ret, $f['debours_incurred'], $f['owner'],
                     ($why && $why !== '—' ? $why : 'Motif non renseigné') . ($ro ? ' · par ' . CD::m2oName($ro['user_id'] ?? false) : ''),
                     ['note' => mb_substr(($ro ? ($this->ds->reopenNotes[(int) ($ro['id'] ?? 0)] ?? null) : null) ?? ($note['text'] ?? ''), 0, 400)]);
                 $ret = $ret ?? true;
             } elseif ($f['state'] === 'ops_closed' && $bs === 'not_billed') {
                 $add('to_bill', $id, $f['ops_closed'], $f['debours_incurred'], $f['owner'], 'OK pour facturation depuis le ' . self::fr($f['ops_closed']));
+                $ret = true; // listed once: not also under "Prêts à facturer"
             }
             $ws = (string) ($raw['waiver_state'] ?? '');
             if (in_array($ws, ['approved', 'requested'], true)) {
@@ -780,7 +791,7 @@ final class Engine
         $defs = [
             'ready'     => ['Prêts à facturer — aucun blocage', 'Aucun document manquant, aucun retour, approbation ou débours urgent en attente, dernier débours il y a plus de 10 jours, non facturé.', 'Débours à refacturer'],
             'to_bill'   => ['À facturer (clôturés opérations)', 'Dossiers « OK pour facturation » (clôturés pour les opérations) et pas encore facturés. Âge depuis la clôture.', 'Débours à refacturer'],
-            'returned'  => ['Retournés par la facturation', 'Dossiers renvoyés aux opérations par la facturation (statut « réouvert »), avec le motif et le commentaire saisis au retour. Âge depuis le retour.', 'Débours à refacturer'],
+            'returned'  => ['Retournés par la facturation', 'Dossiers renvoyés aux opérations par la facturation (statut « réouvert ») et que rien d\'autre ne retient : un dossier retourné qui attend une approbation, un débours urgent ou une avance à justifier figure dans cette file-là. Motif et commentaire saisis au retour. Âge depuis le retour.', 'Débours à refacturer'],
             'drafts'    => ['Factures émises non confirmées', 'Factures émises dans l\'application de dédouanement et pas encore confirmées en comptabilité. Montant HT.', 'Montant HT'],
             'advances'  => ['Avances à justifier', 'Avances payées au personnel et pas encore justifiées : date de l\'avance, jours en attente depuis, et objet. Âge depuis le paiement.', 'Avance'],
             'approvals' => ['Approbations en attente', 'Actions d\'approbation en attente dans l\'application (Mes tâches), avec la personne qui doit agir.', 'Montant'],
