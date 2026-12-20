@@ -727,7 +727,11 @@ final class Engine
                 $add($queue, $fid, self::d($e[$dateField] ?? null) ?? self::d($e['date_requested'] ?? null), (float) ($e['amount'] ?? 0), $who,
                     $what . ' · ' . CD::m2oName($e['category_id'] ?? false) . ' · ' . (string) ($e['name'] ?? ''), ['ref' => 'x' . $e['id']]);
             }
-            if (Rules::isOpenAdvance($e)) {
+            // An advance to justify, as the clearance application itself lists it: paid out,
+            // of a category that requires justification, and no justification submitted yet.
+            // (One already submitted is an approval; one justified is no longer listed; an
+            // advance of a category that needs no justification never was to justify.)
+            if (Rules::isOpenAdvance($e) && $st === 'settled' && !empty($e['justification_required'])) {
                 $advOpen[$fid] = true;
                 $desc = $this->ds->expenseDesc[(int) $e['id']] ?? '';
                 $add('advances', $fid, self::d($e['date_settled'] ?? null), (float) ($e['amount'] ?? 0),
@@ -816,7 +820,7 @@ final class Engine
             'to_bill'   => ['À facturer (clôturés opérations)', 'Dossiers « OK pour facturation » (clôturés pour les opérations) et pas encore facturés. Âge depuis la clôture.', 'Débours à refacturer'],
             'returned'  => ['Retournés par la facturation', 'Dossiers renvoyés aux opérations par la facturation (statut « réouvert ») et que rien d\'autre ne retient : un dossier retourné qui attend une approbation, un paiement, un débours urgent ou une avance à justifier figure dans cette file-là. Motif et commentaire saisis au retour. Âge depuis le retour.', 'Débours à refacturer'],
             'drafts'    => ['Factures émises non confirmées', 'Factures émises dans l\'application de dédouanement et pas encore confirmées en comptabilité. Montant HT.', 'Montant HT'],
-            'advances'  => ['Avances à justifier', 'Avances payées au personnel et pas encore justifiées : date de l\'avance, jours en attente depuis, et objet. Âge depuis le paiement.', 'Avance'],
+            'advances'  => ['Avances à justifier', 'Avances payées au personnel, d\'une catégorie soumise à justification, et dont la justification n\'a pas encore été déposée à ce jour : date de l\'avance, jours en attente depuis, et objet. Une avance justifiée, ou dont la justification est déposée (elle passe en approbation), n\'y figure plus. Âge depuis le paiement.', 'Avance'],
             'approvals' => ['Approbations en attente', 'Débours à approuver par le chef de service ou par la Finance, justifications d\'avance à accepter ou à signer, et autres approbations en attente dans l\'application (dérogations, refacturations, ouvertures). Une ligne par élément. Âge depuis l\'arrivée dans la file.', 'Montant'],
             'payments'  => ['Débours à payer', 'Débours approuvés par la Finance et pas encore payés par la caisse ou la banque. Âge depuis l\'approbation Finance.', 'Montant'],
             'waiver'    => ['Dérogations documentaires', 'Dossiers sous dérogation documentaire (accordée ou demandée) : une ligne par document obligatoire encore en attente, avec la date d\'ouverture du dossier, la date de la dérogation et les jours écoulés depuis la dérogation jusqu\'à aujourd\'hui.', '—'],
