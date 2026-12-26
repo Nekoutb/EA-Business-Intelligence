@@ -46,23 +46,20 @@ use App\Http\Controllers\Admin\TenantController as AdminTenantController;
 use App\Models\Tenant;
 use Illuminate\Support\Facades\Route;
 
-/* ── Root: send the visitor to the right tenant ───────────────────────── */
+/* ── Root: send the visitor to the right place ─────────────────────────
+   A signed-in user goes back to their own tenant. Anyone else goes to the
+   public demo: the root must never open one client's sign-in page, which
+   would show that client's name to every visitor. Clients sign in at
+   their own /t/{slug}/login address. */
 Route::get('/', function () {
-    // Already logged in? Honour the bound tenant.
     $slug = session('bi_tenant_slug');
-    if ($slug) {
-        return redirect("/t/{$slug}");
-    }
-    // Otherwise pick a sensible default (single-tenant deploys land on the only one).
-    $only = Tenant::where('status', '!=', Tenant::STATUS_SUSPENDED)->orderBy('id')->value('slug');
-    return $only ? redirect("/t/{$only}/login") : abort(404, 'No tenants provisioned.');
+    return $slug ? redirect("/t/{$slug}") : redirect('/demo');
 });
 
-/* ── Legacy single-tenant login (kept as a redirect for old bookmarks) ── */
+/* ── Legacy single-tenant login (old bookmarks): same rule as the root ── */
 Route::get('/login', function () {
-    $slug = session('bi_tenant_slug')
-        ?: Tenant::where('status', '!=', Tenant::STATUS_SUSPENDED)->orderBy('id')->value('slug');
-    return $slug ? redirect("/t/{$slug}/login") : abort(404);
+    $slug = session('bi_tenant_slug');
+    return $slug ? redirect("/t/{$slug}/login") : redirect('/demo');
 });
 
 /* ── Public Demo page ──────────────────────────────────────────────────

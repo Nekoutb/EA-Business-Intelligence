@@ -434,7 +434,7 @@
 ═══════════════════════════════════════════════════════════════════════════ --}}
 <header class="site-header">
     <div class="container site-header__inner">
-        <a href="/" class="logo-mono">
+        <a href="/demo" class="logo-mono">
             <svg class="logo-bars" width="44" height="20" viewBox="0 0 56 26" fill="currentColor" aria-hidden="true">
                 <rect x="0" y="2"  width="56" height="6"/>
                 <rect x="0" y="11" width="36" height="6"/>
@@ -453,8 +453,8 @@
             <a href="/demo" class="is-active">Demo</a>
         </nav>
         <div class="site-actions">
-            <a href="/" class="btn btn-ghost">← Back to BMS</a>
-            <a href="/#signin" class="btn btn-primary">Sign in</a>
+            <a href="https://www.eliteadvisors.cm-ea.com" class="btn btn-ghost">← Elite Advisors</a>
+            <a href="/demo/enter" class="btn btn-primary">Open my sandbox</a>
         </div>
     </div>
 </header>
@@ -829,7 +829,7 @@
         </p>
         <div class="cta-buttons">
             <a href="mailto:hello@cm-ea.com?subject=BMS%20demo%20against%20our%20Odoo" class="btn btn-primary">Book a walk-through</a>
-            <a href="/" class="btn btn-ghost">← Back to BMS</a>
+            <a href="https://www.eliteadvisors.cm-ea.com" class="btn btn-ghost">← Elite Advisors</a>
         </div>
     </div>
 </section>
@@ -841,7 +841,7 @@
     <div class="container">
         <div class="footer-bottom">
             <span>© 2026 Elite Advisors · Business Management Suite</span>
-            <span><a href="/">Back to bms.cm-ea.com</a> · <a href="https://www.eliteadvisors.cm-ea.com" target="_blank" rel="noopener">eliteadvisors.cm-ea.com ↗</a></span>
+            <span><a href="https://www.eliteadvisors.cm-ea.com" target="_blank" rel="noopener">eliteadvisors.cm-ea.com ↗</a></span>
         </div>
     </div>
 </footer>
