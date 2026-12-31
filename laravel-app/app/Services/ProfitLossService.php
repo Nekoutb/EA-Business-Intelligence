@@ -59,6 +59,12 @@ final class ProfitLossService
     private const OPEX_PREFIXES = ['6'];
     private const OPEX_EXCLUDE_PREFIXES = ['60', '68', '69'];
 
+    /** People costs — SYSCOHADA class 66 (Charges de personnel). */
+    private const PEOPLE_PREFIX = '66';
+
+    /** Lines shown under operating expenditure before "Other". */
+    private const OPEX_LINES_SHOWN = 6;
+
     private OdooClient $odoo;
 
     public function __construct(OdooClient $odoo)
@@ -301,7 +307,8 @@ final class ProfitLossService
      * Lines (SYSCOHADA code prefixes):
      *   revenue      class 7 except 77 (financial income) and 79 (reversals)
      *   direct       60
-     *   opex         61–66, shown as the top accounts plus "Other"
+     *   opex         61–66: people costs (all of 66) as one item, then the
+     *                other accounts; the largest items show, the rest are "Other"
      *   interest     67 expense net of 77 income
      *   da           68
      *   tax          89
@@ -320,13 +327,14 @@ final class ProfitLossService
         $thru  = $isCur ? (int) $today->format('n') : ($year < (int) $today->format('Y') ? 12 : 0);
 
         $accounts = $this->statementAccounts();
-        $lineOf = []; $nameOf = [];
+        $lineOf = []; $nameOf = []; $peopleIds = [];
         foreach ($accounts as $a) {
             $code = (string) ($a['code'] ?? '');
             $line = $this->statementLine($code);
             if ($line === null) continue;
             $lineOf[(int) $a['id']] = $line;
-            $nameOf[(int) $a['id']] = trim($code . ' ' . (string) ($a['name'] ?? ''));
+            $nameOf[(int) $a['id']] = trim((string) ($a['name'] ?? ''));
+            if (str_starts_with($code, self::PEOPLE_PREFIX)) $peopleIds[] = (int) $a['id'];
         }
 
         // [month][account] => debit - credit
@@ -348,14 +356,8 @@ final class ProfitLossService
             $months[$m] = $row;
         }
 
-        // Top opex accounts over the year; the rest roll into "Other".
-        arsort($opexTotals);
-        $top = array_slice(array_keys($opexTotals), 0, 6);
-        $rest = array_values(array_diff(array_keys($lineOf), $top));
-        $restOpex = array_values(array_filter($rest, fn ($a) => ($lineOf[$a] ?? '') === 'opex'));
-        $opexLines = [];
-        foreach ($top as $aid) $opexLines[] = ['label' => $nameOf[$aid] ?? ('Account ' . $aid), 'accounts' => [$aid]];
-        if ($restOpex !== []) $opexLines[] = ['label' => 'Other operating expenses', 'accounts' => $restOpex];
+        $opexIds   = array_keys(array_filter($lineOf, fn ($l) => $l === 'opex'));
+        $opexLines = self::groupOpex($opexTotals, $opexIds, $peopleIds, $nameOf);
 
         $out = [];
         for ($m = 1; $m <= 12; $m++) {
@@ -388,6 +390,47 @@ final class ProfitLossService
             'accounts'   => $acc,
             'budget'     => $this->normaliseBudget($budget),
         ];
+    }
+
+    /**
+     * Lines shown under operating expenditure. People costs (all 66 accounts)
+     * count as one item; every other account is an item of its own. The
+     * largest items over the year get a line, the rest go to "Other".
+     * People costs always keep their own line, however small.
+     *
+     * @param array<int,float>  $totals    account id => amount over the year
+     * @param int[]             $opexIds   every operating-expense account
+     * @param int[]             $peopleIds the 66 accounts among them
+     * @param array<int,string> $names     account id => account name
+     * @return list<array{label:string, accounts:int[]}>
+     */
+    public static function groupOpex(array $totals, array $opexIds, array $peopleIds, array $names): array
+    {
+        $people = array_values(array_intersect($opexIds, $peopleIds));
+        $others = array_values(array_diff($opexIds, $people));
+
+        $items = [];
+        foreach ($others as $aid) {
+            if (!isset($totals[$aid])) continue;
+            $name = $names[$aid] ?? '';
+            $items[] = ['label' => $name !== '' ? $name : 'Unnamed account', 'accounts' => [$aid], 'total' => $totals[$aid]];
+        }
+        usort($items, fn ($a, $b) => $b['total'] <=> $a['total']);
+
+        $peopleTotals = array_intersect_key($totals, array_flip($people));
+        $slots = self::OPEX_LINES_SHOWN - ($peopleTotals !== [] ? 1 : 0);
+        $shown = array_slice($items, 0, $slots);
+        if ($peopleTotals !== []) {
+            $shown[] = ['label' => 'People costs', 'accounts' => $people, 'total' => array_sum($peopleTotals)];
+            usort($shown, fn ($a, $b) => $b['total'] <=> $a['total']);
+        }
+
+        $lines = array_map(fn ($i) => ['label' => $i['label'], 'accounts' => $i['accounts']], $shown);
+        $used  = array_merge([], ...array_column($lines, 'accounts'));
+        $rest  = array_values(array_diff($opexIds, $used));
+        if ($rest !== []) $lines[] = ['label' => 'Other operating expenses', 'accounts' => $rest];
+
+        return $lines;
     }
 
     /**

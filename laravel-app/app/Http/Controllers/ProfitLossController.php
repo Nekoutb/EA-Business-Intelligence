@@ -42,7 +42,7 @@ class ProfitLossController extends Controller
         $stmt = null; $stmtError = null;
         $year = $period['year'];
         try {
-            $stmt = ea_cached('pl_stmt_v1_' . $year, function () use ($year) {
+            $stmt = ea_cached('pl_stmt_v2_' . $year, function () use ($year) {
                 $budget = null;
                 try {
                     $tid = (int) (optional(tenant())->id ?? 0);
